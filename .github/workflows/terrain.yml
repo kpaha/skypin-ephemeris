@@ -1,0 +1,87 @@
+# Lives at .github/workflows/terrain.yml of kpaha/skypin-ephemeris; the scripts are in terrain/ there.
+name: Terrain files (ETOPO 2022)
+
+# No schedule: the sources are fixed releases, the result changes only with the converter.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["terrain/**"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: terrain
+  cancel-in-progress: false
+
+jobs:
+  terrain:
+    runs-on: ubuntu-latest
+    # Download 15-30 min (NOAA gives about 1.2 MB/s), conversion and gates about 10, publish about
+    # 15; replacing all files takes about an hour because of GitHub's hourly limit (terrain.sh).
+    # The build step has its own limit so that the cache and publish steps still run after it.
+    timeout-minutes: 240
+    defaults:
+      run:
+        working-directory: terrain
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 0.9 GB that never change for a given fetch.py. Restore and save are separate so that the
+      # archives are kept even if the conversion or a gate fails. Not cached: the decoded grids
+      # (raw/cache/), which depend on grids.py.
+      - name: Source archives (restore)
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            terrain/work/raw/etopo2022
+            terrain/work/raw/naturalearth
+          key: terrain-raw-${{ hashFiles('terrain/fetch.py') }}
+
+      - name: Download, convert, check
+        id: build
+        continue-on-error: true
+        timeout-minutes: 100
+        run: |
+          mkdir -p out
+          df -h . | tail -1
+          set +e
+          ./terrain.sh build out 2>&1 | tee out/log.txt
+          rc=${PIPESTATUS[0]}
+          df -h . | tail -1 | tee -a out/log.txt
+          echo "exit code $rc" | tee -a out/log.txt
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          exit $rc
+
+      - name: Are the archives complete
+        id: raw
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          if TERRAIN_RAW="$PWD/work/raw" python3 -I -B fetch.py --check; then
+            echo "complete=1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Source archives (save)
+        if: always() && steps.raw.outputs.complete == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            terrain/work/raw/etopo2022
+            terrain/work/raw/naturalearth
+          key: terrain-raw-${{ hashFiles('terrain/fetch.py') }}
+
+      - name: Publish as the "terrain" release assets
+        if: always()
+        env:
+          BUILD_OK: ${{ steps.build.outputs.rc == '0' && '1' || '0' }}
+        run: |
+          ./terrain.sh publish out
+          if [ "$BUILD_OK" != "1" ]; then echo "::error::download, conversion or a release gate failed, see log.txt"; exit 1; fi
