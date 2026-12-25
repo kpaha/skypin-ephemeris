@@ -1,0 +1,83 @@
+# Lives at .github/workflows/airports.yml of kpaha/skypin-ephemeris; the scripts are in airports/ there.
+name: Airport time zones (timezone-boundary-builder)
+
+on:
+  schedule:
+    # Monthly, on the 5th (UTC); two entries because GitHub delays or skips scheduled runs under
+    # load. A run takes about a minute and publishes only changed content, so both may go through.
+    - cron: "41 5 5 * *"
+    - cron: "17 13 5 * *"
+  workflow_dispatch:
+    inputs:
+      max_airports_changed:
+        description: "Share of airports that may get another zone"
+        default: "0.01"
+      max_map_changed:
+        description: "Share of the map that may change"
+        default: "0.02"
+      ignore_previous:
+        description: "Do not compare with the published files (another cell size or format)"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ["airports/**", ".github/workflows/airports.yml"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: airports
+  cancel-in-progress: false
+
+jobs:
+  airports:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: airports
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The gates look every id up in the runner's tz database: it must not be older than the polygons.
+      - name: Newest tz database
+        run: sudo apt-get update -q && sudo apt-get install -y -q tzdata
+
+      - name: Polygons (cached)
+        uses: actions/cache@v4
+        with:
+          path: airports/work/raw
+          key: airports-tz-${{ github.run_id }}
+          restore-keys: airports-tz-
+
+      - name: Download, convert, check
+        id: build
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          MAX_AIRPORTS_CHANGED: ${{ inputs.max_airports_changed || '0.01' }}
+          MAX_MAP_CHANGED: ${{ inputs.max_map_changed || '0.02' }}
+          PREV_DIR: ${{ inputs.ignore_previous && 'none' || '' }}
+        run: |
+          mkdir -p out
+          set +e
+          ./airports.sh build out 2>&1 | tee out/log.txt
+          rc=${PIPESTATUS[0]}
+          echo "exit code $rc" | tee -a out/log.txt
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          exit $rc
+
+      - name: Publish as the "airports" release assets
+        if: always()
+        env:
+          BUILD_OK: ${{ steps.build.outputs.rc == '0' && '1' || '0' }}
+        run: |
+          ./airports.sh publish out
+          if [ "$BUILD_OK" != "1" ]; then echo "::error::download, conversion or a release gate failed, see log.txt"; exit 1; fi
