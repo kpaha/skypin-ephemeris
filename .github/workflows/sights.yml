@@ -1,0 +1,109 @@
+# Lives at .github/workflows/sights.yml of kpaha/skypin-ephemeris; the scripts are in sights/ there.
+name: Sights files (Natural Earth + Wikidata)
+
+on:
+  schedule:
+    # Monthly, on the 3rd (UTC). Two entries at odd minutes because GitHub delays or skips scheduled
+    # runs under load; the second one stops at "Skip if this month is published" when the first
+    # one got through.
+    - cron: "29 4 3 * *"
+    - cron: "53 11 3 * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["sights/**", ".github/workflows/sights.yml"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sights
+  cancel-in-progress: false
+
+jobs:
+  sights:
+    runs-on: ubuntu-latest
+    # A fresh Wikidata run is about 45 min of queries (one at a time, with pauses), the conversion
+    # a minute. The build step has its own, shorter limit so that the cache and publish steps
+    # (log.txt) still run after it.
+    timeout-minutes: 240
+    defaults:
+      run:
+        working-directory: sights
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Skip if this month is published
+        id: fresh
+        run: |
+          month=$(date -u +%Y-%m)
+          echo "month=$month" >> "$GITHUB_OUTPUT"
+          skip=0
+          if [ "${{ github.event_name }}" = "schedule" ] &&
+             gh release download sights --pattern manifest.json --output - 2>/dev/null |
+             python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["generated"].startswith(sys.argv[1]) else 1)' "$month"; then
+            echo "release \"sights\" already has a $month build: nothing to do"
+            skip=1
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
+      # Natural Earth is pinned (fetch_ne.py DEFAULT_VERSION): the archives never change for a
+      # given fetch_ne.py, so they are downloaded once.
+      - name: Natural Earth archives (cached)
+        if: steps.fresh.outputs.skip != '1'
+        uses: actions/cache@v4
+        with:
+          path: sights/work/raw/naturalearth
+          key: sights-ne-${{ hashFiles('sights/fetch_ne.py') }}
+
+      # Wikidata answers of this month and these queries: a re-run in the same month (failed or
+      # timed-out run, a push that changes only the converter) resumes instead of querying WDQS
+      # again. A new month or changed queries start a fresh run.
+      - name: Wikidata answers of this month (restore)
+        if: steps.fresh.outputs.skip != '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            sights/work/raw/wikidata
+            sights/work/raw/MANIFEST.json
+          key: sights-wd-${{ steps.fresh.outputs.month }}-${{ hashFiles('sights/fetch_wikidata.py', 'sights/common.py', 'sights/queries/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: sights-wd-${{ steps.fresh.outputs.month }}-${{ hashFiles('sights/fetch_wikidata.py', 'sights/common.py', 'sights/queries/**') }}-
+
+      - name: Download, convert, check
+        if: steps.fresh.outputs.skip != '1'
+        id: build
+        continue-on-error: true
+        timeout-minutes: 200
+        run: |
+          mkdir -p out
+          df -h . | tail -1
+          set +e
+          ./sights.sh build out 2>&1 | tee out/log.txt
+          rc=${PIPESTATUS[0]}
+          df -h . | tail -1 | tee -a out/log.txt
+          echo "exit code $rc" | tee -a out/log.txt
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          exit $rc
+
+      - name: Wikidata answers of this month (save)
+        if: always() && steps.fresh.outputs.skip != '1'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            sights/work/raw/wikidata
+            sights/work/raw/MANIFEST.json
+          key: sights-wd-${{ steps.fresh.outputs.month }}-${{ hashFiles('sights/fetch_wikidata.py', 'sights/common.py', 'sights/queries/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Publish as the "sights" release assets
+        if: always() && steps.fresh.outputs.skip != '1'
+        env:
+          BUILD_OK: ${{ steps.build.outputs.rc == '0' && '1' || '0' }}
+        run: |
+          ./sights.sh publish out
+          if [ "$BUILD_OK" != "1" ]; then echo "::error::download, conversion or a release gate failed, see log.txt"; exit 1; fi

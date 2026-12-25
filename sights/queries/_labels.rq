@@ -1,0 +1,10 @@
+# Labels and descriptions for a batch of items in the app languages (plus variants and "mul",
+# the language-independent default label). Fetched as TSV: literals carry their language tag,
+# e.g. "Mont Blanc"@fr. One row per label or description.
+SELECT ?item ?label ?description
+WHERE {
+  VALUES ?item { {{ITEMS}} }
+  { ?item rdfs:label ?label . FILTER(LANG(?label) IN ({{LANGS}})) }
+  UNION
+  { ?item schema:description ?description . FILTER(LANG(?description) IN ({{LANGS}})) }
+}

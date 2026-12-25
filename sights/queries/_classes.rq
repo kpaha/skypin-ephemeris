@@ -1,0 +1,16 @@
+# Subclass tree of the type's root classes (P279*), minus excluded subtrees, with the number of
+# direct instances (P31) of each class. Only classes with instances are returned; the list
+# becomes the CLASSES placeholder of the type query.
+SELECT ?cls ?n ?label
+WHERE {
+  {
+    SELECT ?cls (COUNT(DISTINCT ?i) AS ?n)
+    WHERE {
+      {{ROOTS}}
+      {{EXCLUDE}}
+      ?i wdt:P31 ?cls .
+    }
+    GROUP BY ?cls
+  }
+  OPTIONAL { ?cls rdfs:label ?label . FILTER(LANG(?label) = "en") }
+}

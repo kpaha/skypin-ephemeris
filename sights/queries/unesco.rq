@@ -1,0 +1,37 @@
+# unesco: UNESCO World Heritage Sites: heritage designation P1435 = Q9259 (any class). P757 is the site id.
+#
+# Placeholders filled by fetch_wikidata.py: CLASSES = resolved subclass list (classes-unesco),
+# PART = extra filter when the query is split (value range or QID range). The named subquery
+# %items selects the items once; each attribute is collected in its own grouped subquery so
+# multi-valued properties do not multiply rows. Several values are joined with "|".
+SELECT ?item ?sitelinks ?classes ?coords ?countries ?P757s ?P2046s
+WITH {
+  SELECT DISTINCT ?item WHERE {
+      ?item wdt:P1435 wd:Q9259 .
+      ?item wikibase:sitelinks ?sl .
+      {{PART}}
+  }
+} AS %items
+WHERE {
+  # sitelinks and all P31 values
+  { SELECT ?item (SAMPLE(?sl) AS ?sitelinks)
+           (GROUP_CONCAT(DISTINCT STRAFTER(STR(?cls), "entity/"); separator="|") AS ?classes)
+    WHERE { INCLUDE %items . ?item wikibase:sitelinks ?sl . OPTIONAL { ?item wdt:P31 ?cls } }
+    GROUP BY ?item }
+  # all coordinates (WKT; other globes carry a globe IRI prefix)
+  { SELECT ?item (GROUP_CONCAT(DISTINCT STR(?coord); separator="|") AS ?coords)
+    WHERE { INCLUDE %items . OPTIONAL { ?item wdt:P625 ?coord } }
+    GROUP BY ?item }
+  # countries
+  { SELECT ?item (GROUP_CONCAT(DISTINCT STRAFTER(STR(?country), "entity/"); separator="|") AS ?countries)
+    WHERE { INCLUDE %items . OPTIONAL { ?item wdt:P17 ?country } }
+    GROUP BY ?item }
+  # P757 (truthy values as stated)
+  { SELECT ?item (GROUP_CONCAT(DISTINCT STR(?v); separator="|") AS ?P757s)
+    WHERE { INCLUDE %items . OPTIONAL { ?item wdt:P757 ?v } }
+    GROUP BY ?item }
+  # P2046 area, m2: best-rank statements, value normalised to SI units
+  { SELECT ?item (GROUP_CONCAT(DISTINCT STR(?v); separator="|") AS ?P2046s)
+    WHERE { INCLUDE %items . OPTIONAL { ?item p:P2046 ?st . ?st a wikibase:BestRank ; psn:P2046/wikibase:quantityAmount ?v . } }
+    GROUP BY ?item }
+}

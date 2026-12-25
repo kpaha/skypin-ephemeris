@@ -1,0 +1,38 @@
+# mine: Open-pit (opencast) mines (Q113681824) and quarries (Q188040) trees, all.
+#
+# Placeholders filled by fetch_wikidata.py: CLASSES = resolved subclass list (classes-mine),
+# PART = extra filter when the query is split (value range or QID range). The named subquery
+# %items selects the items once; each attribute is collected in its own grouped subquery so
+# multi-valued properties do not multiply rows. Several values are joined with "|".
+SELECT ?item ?sitelinks ?classes ?coords ?countries ?P2046s ?P4511s
+WITH {
+  SELECT DISTINCT ?item WHERE {
+      VALUES ?cls { {{CLASSES}} }
+      ?item wdt:P31 ?cls .
+      ?item wikibase:sitelinks ?sl .
+      {{PART}}
+  }
+} AS %items
+WHERE {
+  # sitelinks and the matched classes
+  { SELECT ?item (SAMPLE(?sl) AS ?sitelinks)
+           (GROUP_CONCAT(DISTINCT STRAFTER(STR(?cls), "entity/"); separator="|") AS ?classes)
+    WHERE { INCLUDE %items . ?item wikibase:sitelinks ?sl . ?item wdt:P31 ?cls . VALUES ?cls { {{CLASSES}} } }
+    GROUP BY ?item }
+  # all coordinates (WKT; other globes carry a globe IRI prefix)
+  { SELECT ?item (GROUP_CONCAT(DISTINCT STR(?coord); separator="|") AS ?coords)
+    WHERE { INCLUDE %items . OPTIONAL { ?item wdt:P625 ?coord } }
+    GROUP BY ?item }
+  # countries
+  { SELECT ?item (GROUP_CONCAT(DISTINCT STRAFTER(STR(?country), "entity/"); separator="|") AS ?countries)
+    WHERE { INCLUDE %items . OPTIONAL { ?item wdt:P17 ?country } }
+    GROUP BY ?item }
+  # P2046 area, m2: best-rank statements, value normalised to SI units
+  { SELECT ?item (GROUP_CONCAT(DISTINCT STR(?v); separator="|") AS ?P2046s)
+    WHERE { INCLUDE %items . OPTIONAL { ?item p:P2046 ?st . ?st a wikibase:BestRank ; psn:P2046/wikibase:quantityAmount ?v . } }
+    GROUP BY ?item }
+  # P4511 vertical depth, m: best-rank statements, value normalised to SI units
+  { SELECT ?item (GROUP_CONCAT(DISTINCT STR(?v); separator="|") AS ?P4511s)
+    WHERE { INCLUDE %items . OPTIONAL { ?item p:P4511 ?st . ?st a wikibase:BestRank ; psn:P4511/wikibase:quantityAmount ?v . } }
+    GROUP BY ?item }
+}

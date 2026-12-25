@@ -1,0 +1,7 @@
+# Subclass tree (P279*) without instance counts, for trees too large to count (human settlement).
+SELECT DISTINCT ?cls ?label
+WHERE {
+  {{ROOTS}}
+  {{EXCLUDE}}
+  OPTIONAL { ?cls rdfs:label ?label . FILTER(LANG(?label) = "en") }
+}

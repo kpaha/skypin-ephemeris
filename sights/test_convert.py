@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""Tests for convert.py, geo.py and read_sights.py on synthetic data.
+
+    python3 -I backend/sights-mirror/test_convert.py [-v]
+"""
+import datetime
+import gzip
+import math
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import convert  # noqa: E402
+import geo  # noqa: E402
+import read_sights as rs  # noqa: E402
+
+DAY = datetime.datetime(2026, 6, 15, 12, 0)      # noon UTC: sun high over 0°E in June
+NIGHT = datetime.datetime(2026, 12, 15, 0, 0)    # midnight UTC: sun far below over 0°E
+
+
+def square(lat0, lon0, side_km):
+    """Clockwise square ring (shapefile outer-ring orientation), south-west corner given."""
+    dlat = side_km / geo.KM_PER_DEG
+    dlon = side_km / (geo.KM_PER_DEG * math.cos(math.radians(lat0 + dlat / 2)))
+    return [(lon0, lat0), (lon0, lat0 + dlat), (lon0 + dlon, lat0 + dlat), (lon0 + dlon, lat0),
+            (lon0, lat0)]
+
+
+class SamplingTest(unittest.TestCase):
+    def test_square_contour_and_interior(self):
+        ring = square(0.0, 10.0, 100.0)
+        area = geo.polygon_area_km2([ring])
+        self.assertAlmostEqual(area, 10_000, delta=150)
+        self.assertAlmostEqual(geo.path_length_km(ring), 400, delta=5)
+        o = convert.Obj("lake", "test")
+        convert.sample_area(o, [ring], area, 400)
+        step = min(convert.STEP_MAX_KM, max(convert.STEP_MIN_KM,
+                                            math.sqrt(area) / convert.STEP_AREA_DIVISOR))
+        contour = [p for p in o.points if p[2] & 3 == convert.K_CONTOUR]
+        inner = [p for p in o.points if p[2] & 3 == convert.K_INTERIOR]
+        self.assertAlmostEqual(len(contour), 400 / step, delta=2)
+        istep = max(step * convert.INTERIOR_STEP_FACTOR,
+                    math.sqrt(area / convert.INTERIOR_MAX_POINTS))
+        self.assertAlmostEqual(len(inner), area / istep ** 2, delta=0.25 * area / istep ** 2)
+        for lat, lon, _ in inner:
+            self.assertTrue(geo.point_in_rings(lon, lat, [ring]))
+        for lat, lon, _ in contour:     # on the edge: within 0.5 km of the square's sides
+            self.assertTrue(lat < 0.005 or lat > 0.9 - 0.005 or lon < 10.005 or lon > 10.895)
+        self.assertEqual(sum(1 for p in o.points if p[2] & convert.K_ANCHOR), 1)
+        self.assertTrue(o.flags & convert.F_AREA)
+        self.assertAlmostEqual(o.radius_km, math.sqrt(area / math.pi), delta=0.5)
+
+    def test_ring_with_hole(self):
+        outer = square(40.0, 0.0, 200.0)
+        hole = list(reversed(square(40.0 + 50 / geo.KM_PER_DEG, 50 / (geo.KM_PER_DEG * math.cos(math.radians(40.9))), 100.0)))
+        rings = [outer, hole]
+        area = geo.polygon_area_km2(rings)
+        self.assertAlmostEqual(area, 40_000 - 10_000, delta=600)
+        pts = geo.interior_grid(rings, 10.0)
+        self.assertTrue(pts)
+        for lon, lat in pts:
+            self.assertFalse(geo.point_in_rings(lon, lat, [hole]), (lat, lon))
+            self.assertTrue(geo.point_in_rings(lon, lat, [outer]))
+        # about (area / step²) points
+        self.assertAlmostEqual(len(pts), area / 100, delta=area / 100 * 0.15)
+
+    def test_small_area_single_point(self):
+        ring = square(10.0, 10.0, 3.0)
+        o = convert.Obj("lake", "test")
+        convert.sample_area(o, [ring], 9.0, 12.0)
+        self.assertEqual(len(o.points), 1)
+        self.assertEqual(o.points[0][2], convert.K_SINGLE | convert.K_ANCHOR)
+
+    def test_mega_area_polygon_and_contour(self):
+        ring = square(10.0, 10.0, 400.0)          # 160 000 km²
+        o = convert.Obj("desert", "test")
+        convert.sample_area(o, [ring], 160_000, 1600)
+        self.assertTrue(o.flags & convert.F_POLYGON)
+        self.assertFalse([p for p in o.points if p[2] & 3 == convert.K_INTERIOR])
+        self.assertTrue(o.points)
+        o2 = convert.Obj("plain", "test")           # not an edge type: polygon only
+        convert.sample_area(o2, [ring], 160_000, 1600)
+        self.assertEqual(o2.points, [])
+        self.assertTrue(o2.flags & convert.F_POLYGON)
+
+    def test_line_sampling(self):
+        line = [(0.0, 0.0), (0.0, 3.0)]            # 333 km north
+        o = convert.Obj("river", "test")
+        convert.sample_line(o, [line], geo.path_length_km(line))
+        step = o.step_km
+        self.assertGreaterEqual(step, convert.LINE_STEP_MIN_KM)
+        self.assertAlmostEqual(len(o.points), 333 / step, delta=1.5)
+        for lat, lon, k in o.points:
+            self.assertEqual(k & 3, convert.K_LINE)
+            self.assertAlmostEqual(lon, 0.0)
+        gaps = [geo.haversine_km(o.points[i][0], 0, o.points[i + 1][0], 0) for i in range(len(o.points) - 1)]
+        for g in gaps:
+            self.assertAlmostEqual(g, step, delta=0.1)
+
+    def test_simplify_keeps_shape(self):
+        ring = [(math.cos(a) * 1.0, math.sin(a) * 1.0) for a in [i * 2 * math.pi / 720 for i in range(720)]]
+        s = geo.simplify(ring, 2.0)
+        self.assertLess(len(s), 100)
+        self.assertGreater(len(s), 8)
+        self.assertAlmostEqual(geo.polygon_area_km2([s]), geo.polygon_area_km2([ring]),
+                               delta=0.03 * geo.polygon_area_km2([ring]))
+
+
+class EncodingTest(unittest.TestCase):
+    def test_value_roundtrip(self):
+        for x in [0, 0.05, 1, 7.5, 345, 8848.86, 21_000_000, 1.7e6, -430.5, -28]:
+            v = convert.enc_value(x)
+            self.assertNotEqual(v, 0)
+            back = convert.dec_value(v)
+            self.assertEqual(back < 0, x < 0)
+            self.assertAlmostEqual(back, x, delta=abs(x) * 0.0012 + 0.003)
+            self.assertAlmostEqual(rs.dec_value(v), back)
+        self.assertEqual(convert.enc_value(None), 0)
+        self.assertIsNone(convert.dec_value(0))
+
+    def test_radius_step_prominence(self):
+        for km in [0.1, 0.3, 1, 12.5, 600, 2000]:
+            back = convert.dec_radius(convert.enc_radius(km))
+            self.assertAlmostEqual(back, km, delta=km * 0.023)
+            self.assertAlmostEqual(rs.dec_radius(convert.enc_radius(km)), back)
+        for km in [0, 3, 7.25, 25, 50]:
+            self.assertAlmostEqual(convert.dec_step(convert.enc_step(km)), km, delta=0.125)
+        for sl in [0, 1, 3, 10, 100, 434]:
+            p = convert.enc_prominence(sl)
+            self.assertLessEqual(p, 255)
+            self.assertAlmostEqual(convert.dec_prominence(p), sl, delta=sl * 0.02 + 0.02)
+
+    def test_varint(self):
+        buf = bytearray()
+        vals = [0, 1, -1, 63, -64, 1000, -100000, 18_000_000, -36_000_000]
+        for v in vals:
+            geo.put_varint(buf, geo.zigzag(v))
+        off = 0
+        for v in vals:
+            u, off = geo.get_varint(buf, off)
+            self.assertEqual(geo.unzigzag(u), v)
+        self.assertEqual(off, len(buf))
+
+    def test_cell_of(self):
+        self.assertEqual(convert.cell_of(-90, -180), 0)
+        self.assertEqual(convert.cell_of(90, 180), 179 * 360 + 359)
+        self.assertEqual(convert.cell_of(51.5, -0.1), (51 + 90) * 360 + (-1 + 180))
+
+    def test_point_offsets(self):
+        for lat, lon in [(51.5, -0.1), (-33.86, 151.21), (0.0, 0.0), (-0.000001, -0.000001),
+                         (90.0, 180.0), (-90.0, -180.0), (89.99999, 179.99999), (12.3456789, -45.6789)]:
+            c, fl, fo = convert.enc_point(lat, lon)
+            self.assertEqual(c, convert.cell_of(lat, lon))
+            self.assertTrue(0 <= fl <= 65535 and 0 <= fo <= 65535)
+            la, lo = convert.dec_point(c, fl, fo)
+            self.assertAlmostEqual(la, lat, delta=1.0 / 65536)       # <= 1.7 m
+            self.assertAlmostEqual(lo, lon, delta=1.0 / 65536)
+
+    def test_qid_num(self):
+        self.assertEqual(convert.qid_num("Q84"), 84)
+        self.assertEqual(convert.qid_num(None), 0)
+        self.assertEqual(convert.qid_num("x"), 0)
+
+    def test_city_radius(self):
+        # own population with density growing slowly: London 8.8 M -> ~24 km, a town -> 2.5 km
+        self.assertAlmostEqual(convert.city_radius_km(8.8e6), 23.5, delta=0.5)
+        self.assertAlmostEqual(convert.city_radius_km(50_000), 2.5, delta=0.1)
+        self.assertEqual(convert.city_radius_km(1e9), convert.CITY_RADIUS_KM[1])
+
+
+def synthetic_objects():
+    objs = []
+    # 0: city 50 km to the east of (50, 0)
+    city = convert.Obj("city", "test")
+    city.flags |= convert.F_NIGHT
+    city.sitelinks = 100
+    city.radius_km = 8
+    city.value = 1_000_000
+    lat, lon = geo.destination(50.0, 0.0, 90, 50)
+    city.points = [(lat, lon, convert.K_SINGLE | convert.K_ANCHOR)]
+    objs.append(city)
+    # 1: lake as contour+interior, 60 km to the west
+    lake = convert.Obj("lake", "test")
+    lake.sitelinks = 30
+    clat, clon = geo.destination(50.0, 0.0, 270, 60)
+    ring = square(clat - 0.1, clon - 0.15, 22.0)
+    convert.sample_area(lake, [ring], geo.polygon_area_km2([ring]), 88)
+    objs.append(lake)
+    # 2: mountain far north (out of range from (50, 0))
+    mtn = convert.Obj("mountain", "test")
+    mtn.flags |= convert.F_UPRIGHT
+    mtn.sitelinks = 50
+    mtn.radius_km = 2
+    mtn.value = 4000
+    mtn.points = [(55.0, 0.0, convert.K_SINGLE | convert.K_ANCHOR)]
+    objs.append(mtn)
+    # 3: a sea polygon (under-us only) around (0, 30)
+    sea = convert.Obj("ocean", "test")
+    sea.flags |= convert.F_POLYGON
+    sea.rings = [square(-1.0, 29.0, 222.0)]
+    objs.append(sea)
+    # 4: a country with a hole, around (10, 10)
+    c = convert.Obj("country", "test")
+    c.flags |= convert.F_POLYGON
+    c.rings = [square(9.0, 9.0, 300.0), list(reversed(square(10.0, 10.0, 60.0)))]
+    objs.append(c)
+    # 5: a small waterfall-like point (radius 0.5 km) at (50, 2)
+    w = convert.Obj("waterfall", "test")
+    w.sitelinks = 40
+    w.radius_km = 0.5
+    w.points = [(50.0, 2.0, convert.K_SINGLE | convert.K_ANCHOR)]
+    objs.append(w)
+    # 6: an unnamed glacier far away (-60, 100); QID matched by name (approximate)
+    g = convert.Obj("glacier", "test")
+    g.extra["unnamed"] = True
+    g.radius_km = 20
+    g.points = [(-60.0, 100.0, convert.K_SINGLE | convert.K_ANCHOR)]
+    objs.append(g)
+    city.qid = "Q84"
+    lake.qid, lake.extra["qid_approx"] = "Q123456789", True
+    return objs
+
+
+NAMES_EN = [("Big City", "a city"), ("Lake One", ""), ("Mount X", "high"), ("Ocean", ""),
+            ("Country", ""), ("Falls", ""), ("", "")]
+
+
+class FileTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.objs = synthetic_objects()
+        base, self.info = convert.base_bytes(self.objs, 20261225)
+        self.base = base
+        convert.write_gz(os.path.join(self.dir, "sights-base.bin.gz"), base)
+        rows = NAMES_EN
+        ru = [("Большой город", "город"), ("Lake One", ""), ("", ""), ("Океан", ""), ("", ""),
+              ("", ""), ("", "")]
+        convert.write_gz(os.path.join(self.dir, "names-en.bin.gz"), convert.names_bytes("en", rows))
+        convert.write_gz(os.path.join(self.dir, "names-ru.bin.gz"), convert.names_bytes("ru", ru, rows))
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def test_header_and_index(self):
+        b = self.base
+        h = convert.HEADER.unpack_from(b)
+        self.assertEqual(h[0], b"SKYS")
+        self.assertEqual(h[1], 2)
+        self.assertEqual(h[2], 10)
+        self.assertEqual(h[3], 8)
+        n_obj, n_pts, o_obj, o_grid, o_pts, o_poly, poly_bytes = h[5:12]
+        o_qids = h[14]
+        self.assertEqual(n_obj, len(self.objs))
+        self.assertEqual(o_obj, 64)
+        self.assertEqual(o_grid, 64 + 10 * n_obj)
+        self.assertEqual(o_pts, o_grid + 4 * 64801)
+        self.assertEqual(o_poly, o_pts + 8 * n_pts)
+        self.assertEqual(o_qids, o_poly + poly_bytes)
+        self.assertEqual(o_qids + 4 * n_obj, len(b))
+        self.assertEqual(struct.unpack_from(">I", b, o_qids)[0], 84)
+        grid = struct.unpack_from(">64801I", b, o_grid)
+        self.assertEqual(grid[0], 0)
+        self.assertEqual(grid[-1], n_pts)
+        self.assertTrue(all(grid[i] <= grid[i + 1] for i in range(64800)))
+        # every point decodes (cell + offsets) to its source position
+        src = sorted((i, p[0], p[1]) for i, o in enumerate(self.objs) for p in o.points)
+        seen = []
+        for c in range(64800):
+            for k in range(grid[c], grid[c + 1]):
+                fl, fo, ok = struct.unpack_from(">HHI", b, o_pts + 8 * k)
+                lat, lon = convert.dec_point(c, fl, fo)
+                self.assertLess(ok >> 8, n_obj)
+                seen.append((ok >> 8, lat, lon))
+        seen.sort()
+        self.assertEqual(len(seen), len(src))
+        for (i, la, lo), (j, la2, lo2) in zip(seen, src):
+            self.assertEqual(i, j)
+            self.assertAlmostEqual(la, la2, delta=1 / 65536)
+            self.assertAlmostEqual(lo, lo2, delta=1 / 65536)
+
+    def test_reader_roundtrip(self):
+        s = rs.Sights(self.dir, langs=("ru",))
+        self.assertEqual(s.n_objects, 7)
+        self.assertEqual(s.qid(0), ("Q84", False))
+        self.assertEqual(s.qid(1), ("Q123456789", True))
+        self.assertEqual(s.qid(2), (None, False))
+        self.assertEqual(s.name(6, "ru"), ("", ""))              # unnamed: type name in the app
+        self.assertTrue(s.obj(6)["flags2"] & rs.F2_UNNAMED)
+        self.assertEqual(s.label(6), "<glacier>")
+        o = s.obj(0)
+        self.assertEqual(o["type"], "city")
+        self.assertTrue(o["flags"] & rs.F_NIGHT)
+        self.assertAlmostEqual(o["value"], 1_000_000, delta=1500)
+        self.assertAlmostEqual(o["radius_km"], 8, delta=0.2)
+        self.assertEqual(s.name(0, "ru"), ("Большой город", "город"))
+        self.assertEqual(s.name(1, "ru")[0], "Lake One")      # same as English: stored empty
+        self.assertEqual(s.name(2, "ru"), ("Mount X", "high"))  # falls back to English
+        pts = s.candidates(50.0, 0.0, 150)
+        objs = {p[2] for p in pts}
+        self.assertEqual(objs, {0, 1, 5})
+        self.assertEqual(len(pts), sum(len(self.objs[i].points) for i in (0, 1, 5)))
+        # polygons
+        self.assertEqual([c for _, c in s.under(0.0, 30.0)], [rs.T_OCEAN])
+        self.assertEqual([c for _, c in s.under(9.5, 9.5)], [rs.T_COUNTRY])
+        self.assertEqual(s.under(10.25, 10.25), [])          # inside the hole
+        self.assertEqual(s.under(-30, -30), [])
+
+
+class VisibilityTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp()
+        objs = synthetic_objects()
+        base, _ = convert.base_bytes(objs, 20261225)
+        convert.write_gz(os.path.join(cls.dir, "sights-base.bin.gz"), base)
+        convert.write_gz(os.path.join(cls.dir, "names-en.bin.gz"), convert.names_bytes("en", NAMES_EN))
+        cls.s = rs.Sights(cls.dir)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir)
+
+    def test_horizon_and_depression(self):
+        self.assertAlmostEqual(rs.horizon_km(10500), 365.8, delta=1)
+        self.assertAlmostEqual(rs.horizon_km(0), 0)
+        # at the horizon the depression equals the dip of the horizon, sqrt(2h/R)
+        dip = math.degrees(math.sqrt(2 * 10.5 / geo.R_KM))
+        self.assertAlmostEqual(rs.depression_deg(rs.horizon_km(10500), 10500), dip, delta=0.02)
+        # flat-Earth part plus curvature
+        d = 150
+        expect = math.degrees(10.5 / d + d / (2 * geo.R_KM))
+        self.assertAlmostEqual(rs.depression_deg(d, 10500), expect, delta=0.05)
+        self.assertGreater(rs.depression_deg(5, 10500), 60)          # below the window
+        self.assertLess(rs.depression_deg(150, 10500, 4000), rs.depression_deg(150, 10500))
+
+    def test_side_sector_clock(self):
+        self.assertEqual(rs.side_of(90), "right")
+        self.assertEqual(rs.side_of(270), "left")
+        self.assertIsNone(rs.side_of(10))      # ahead
+        self.assertIsNone(rs.side_of(180))     # behind
+        self.assertEqual(rs.side_of(30), "right")
+        self.assertIsNone(rs.side_of(29.9))
+        self.assertEqual(rs.clock(90), 3)
+        self.assertEqual(rs.clock(270), 9)
+        self.assertEqual(rs.clock(0), 12)
+        self.assertEqual(rs.clock(350), 12)
+
+    def test_visible_sides(self):
+        # flying north at (50, 0): city 50 km east -> right, 3 o'clock; lake 60 km west -> left
+        vis = rs.visible_now(self.s, 50.0, 0.0, 10500, 0.0, DAY)
+        by = {v["obj"]: v for v in vis}
+        self.assertEqual(by[0]["side"], "right")
+        self.assertEqual(by[0]["clock"], 3)
+        self.assertAlmostEqual(by[0]["dist_km"], 50 - 8, delta=0.5)     # to the disk's edge
+        self.assertEqual(by[1]["side"], "left")
+        self.assertEqual(by[1]["clock"], 9)
+        self.assertNotIn(2, by)                              # 555 km away
+        # side filter
+        right = rs.visible_now(self.s, 50.0, 0.0, 10500, 0.0, DAY, side="right")
+        self.assertEqual({v["obj"] for v in right}, {0})
+        # flying east: the city is straight ahead -> outside the window sector
+        ahead = rs.visible_now(self.s, 50.0, 0.0, 10500, 90.0, DAY)
+        self.assertNotIn(0, {v["obj"] for v in ahead})
+        # flying south: city on the left now
+        south = {v["obj"]: v for v in rs.visible_now(self.s, 50.0, 0.0, 10500, 180.0, DAY)}
+        self.assertEqual(south[0]["side"], "left")
+
+    def test_depression_limits(self):
+        # 2 km from a small object: it is below the 60° limit, not visible
+        lat, lon = geo.destination(50.0, 2.0, 270, 2)
+        vis = rs.visible_now(self.s, lat, lon, 10500, 0.0, DAY)
+        self.assertNotIn(5, {v["obj"] for v in vis})
+        # 20 km away it is
+        lat, lon = geo.destination(50.0, 2.0, 270, 20)
+        vis = {v["obj"]: v for v in rs.visible_now(self.s, lat, lon, 10500, 0.0, DAY)}
+        self.assertEqual(vis[5]["side"], "right")
+        # above the big city (inside its 8 km disk): it surrounds the aircraft, both sides
+        lat, lon = geo.destination(50.0, 0.0, 90, 50)
+        vis = rs.visible_now(self.s, lat, lon - 0.01, 10500, 0.0, DAY)
+        self.assertEqual({v["side"] for v in vis if v["obj"] == 0}, {"left", "right"})
+        # haze: 160 km away is beyond 150 km
+        lat2, lon2 = geo.destination(50.0, 0.0, 270, 110)
+        vis = rs.visible_now(self.s, lat2, lon2, 10500, 0.0, DAY)
+        self.assertNotIn(0, {v["obj"] for v in vis})
+
+    def test_night(self):
+        self.assertGreater(rs.sun_elevation_deg(50, 0, DAY), 50)
+        self.assertLess(rs.sun_elevation_deg(50, 0, NIGHT), -40)
+        vis = {v["obj"]: v for v in rs.visible_now(self.s, 50.0, 0.0, 10500, 0.0, NIGHT)}
+        self.assertIn(0, vis)            # city lights
+        self.assertTrue(vis[0]["night"])
+        self.assertNotIn(1, vis)         # lake not visible at night
+
+    def test_soon(self):
+        # 200 km south of the city's latitude, flying north: city appears within 30 min
+        lat, lon = geo.destination(50.0, 0.0, 180, 200)
+        now = rs.visible_now(self.s, lat, lon, 10500, 0.0, DAY)
+        self.assertNotIn(0, {v["obj"] for v in now})
+        sn = rs.soon(self.s, lat, lon, 10500, 0.0, 850, DAY, now=now)
+        found = {v["obj"]: v for v in sn["right"]}
+        self.assertIn(0, found)
+        # the centre enters the window sector (30° off the track) after
+        # 200 - 50/tan(30°) = 113 km = 8.0 min; the 8 km disk's edge a little earlier
+        expect = (200 - 50 / math.tan(math.radians(rs.WINDOW_REL[0]))) / 850 * 60
+        self.assertGreaterEqual(found[0]["minutes"], math.floor(expect) - 2)
+        self.assertLessEqual(found[0]["minutes"], math.ceil(expect))
+
+    def test_under_excluded(self):
+        vis = rs.visible_now(self.s, 0.0, 30.0, 10500, 0.0, DAY)
+        self.assertEqual(vis, [])
+
+    def test_type_weight(self):
+        base = {v["obj"]: v["score"] for v in rs.visible_now(self.s, 50.0, 0.0, 10500, 0.0, DAY)}
+        rs.TYPE_WEIGHT[34] = 0.5
+        try:
+            damped = {v["obj"]: v["score"] for v in rs.visible_now(self.s, 50.0, 0.0, 10500, 0.0, DAY)}
+        finally:
+            del rs.TYPE_WEIGHT[34]
+        self.assertAlmostEqual(damped[1], base[1] * 0.5)
+        self.assertAlmostEqual(damped[0], base[0])
+        self.assertTrue(all(rs.TYPE_WEIGHT[c] < 1 for c in (rs.T_SEA, rs.T_BAY, rs.T_STRAIT)))
+
+    def test_city_day_reach(self):
+        # the city's near edge 112 km away: not by day (low contrast), yes at night (lights)
+        lat, lon = geo.destination(50.0, 0.0, 270, 70)
+        day = {v["obj"] for v in rs.visible_now(self.s, lat, lon, 10500, 0.0, DAY)}
+        night = {v["obj"] for v in rs.visible_now(self.s, lat, lon, 10500, 0.0, NIGHT)}
+        self.assertNotIn(0, day)
+        self.assertIn(0, night)
+
+    def test_under_tracker(self):
+        # the country square (object 4) has its west edge at lon 9; fly north along it with the
+        # raw answer flipping in/out within 2 km of the edge: the shown answer must not flip
+        kx = geo.KM_PER_DEG * math.cos(math.radians(9.5))
+        tr = rs.UnderTracker(self.s)
+        shown = []
+        for k in range(20):
+            lat = 9.2 + k * 3 / geo.KM_PER_DEG
+            lon = 9.0 + (2 if k % 2 else -2) / kx
+            shown.append(tuple(o for o, _ in tr.update(lat, lon)))
+        self.assertEqual(set(shown), {shown[0]})
+        # 20 km inside (past the 5 km margin): switches at once
+        self.assertEqual(tr.update(9.2 + 63 / geo.KM_PER_DEG, 9.0 + 20 / kx), [(4, rs.T_COUNTRY)])
+        # a steady crossing 4 km out: switches after the hold distance (25 km) at the latest
+        tr2 = rs.UnderTracker(self.s)
+        tr2.update(9.5, 9.0 + 20 / kx)
+        out = [tr2.update(9.5 + k * 5 / geo.KM_PER_DEG, 9.0 - 4 / kx) for k in range(1, 9)]
+        self.assertEqual(out[0], [(4, rs.T_COUNTRY)])        # held at first
+        self.assertEqual(out[-1], [])                         # then switched
+        self.assertEqual(sum(1 for x in out if x), 5)         # after 25 km of the new answer
+
+
+class NamesTest(unittest.TestCase):
+    def test_names_layout(self):
+        rows = [("A", "desc"), ("", ""), ("Ж", "")]
+        d = convert.names_bytes("ru", rows)
+        magic, ver, _, n, lang = convert.NAMES_HEADER.unpack_from(d)
+        self.assertEqual((magic, ver, n, lang.rstrip(b"\0")), (b"SKYN", 2, 3, b"ru"))
+        lens = struct.unpack_from(">3H", d, convert.NAMES_HEADER.size)
+        self.assertEqual(lens, (6, 0, 2))
+        self.assertEqual(len(d), convert.NAMES_HEADER.size + 6 + sum(lens))
+
+    def test_kk_falls_back_to_ru(self):
+        a, b, c = (convert.Obj("lake", "t") for _ in range(3))
+        a.qid, b.qid = "Q1", "Q2"
+        c.extra["unnamed"] = True
+        lab = {"Q1": {"en": "Lake", "kk": "Көл", "ru": "Озеро"}, "Q2": {"en": "Sea", "ru": "Море"}}
+        desc = {"Q2": {"ru": "море"}}
+        names, cover = convert.build_names([a, b, c], lab, desc)
+        self.assertEqual([r[0] for r in names["kk"]], ["Көл", "Море", ""])
+        self.assertEqual(names["kk"][1][1], "море")
+        self.assertEqual(names["en"][2], ("", ""))           # unnamed stays empty in English too
+        self.assertEqual(cover["kk"][:1] + cover["kk"][2:3], (1, 2))
+
+    def test_overlap_merge(self):
+        park, rng, other = convert.Obj("national_park", "t"), convert.Obj("range", "t"), \
+            convert.Obj("national_park", "t")
+        park.qid, rng.qid, other.qid = "Q20888920", "Q867913", "Q5"
+        park.sitelinks, rng.sitelinks, other.sitelinks = 18, 44, 10
+        park.radius_km, rng.radius_km, other.radius_km = 26, 12.5, 25
+        park.points = [(52.93, -3.93, convert.K_SINGLE | convert.K_ANCHOR)]
+        rng.points = [(52.90, -3.85, convert.K_SINGLE | convert.K_ANCHOR)]
+        other.points = [(52.95, -3.90, convert.K_SINGLE | convert.K_ANCHOR)]   # same place, other name
+        en = [("Eryri National Park", ""), ("Snowdonia", ""), ("Clwydian National Park", "")]
+        lab = {"Q867913": {"en": "Snowdonia", "es": "Eryri"}}
+        d = convert.find_overlaps([park, rng, other], en, lab, set())
+        self.assertEqual(d, {0: 1})
+        self.assertEqual(rng.radius_km, 26)                  # the larger disk
+
+    def test_norm_name(self):
+        self.assertEqual(convert.norm_name("Mt. Vesuvius"), convert.norm_name("Mount Vesuvius"))
+        self.assertEqual(convert.norm_name("Greenland Ice Sheet"), convert.norm_name("Greenland ice sheet"))
+        self.assertEqual(convert.norm_name("Lac Léman"), "lac leman")
+
+
+if __name__ == "__main__":
+    unittest.main()
