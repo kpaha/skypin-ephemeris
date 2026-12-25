@@ -26,6 +26,7 @@ CDN = "https://naciscdn.org/naturalearth"
 # (scale, category, layer) — layer names without the ne_<scale>_ prefix.
 LAYERS = [
     ("10m", "cultural", "admin_0_countries"),
+    ("10m", "cultural", "admin_0_map_units"),
     ("10m", "cultural", "admin_0_boundary_lines_land"),
     ("10m", "cultural", "admin_1_states_provinces"),
     ("10m", "cultural", "populated_places"),

@@ -492,6 +492,87 @@ class NamesTest(unittest.TestCase):
         self.assertEqual(d, {0: 1})
         self.assertEqual(rng.radius_km, 26)                  # the larger disk
 
+    @staticmethod
+    def _spot(key, label, lat, lon, radius, sitelinks, qid, src="wd:t", ring_km=None):
+        """(object, English row) for find_overlaps; ring_km: a square NE shape around the point."""
+        o = convert.Obj(key, src)
+        o.qid, o.sitelinks, o.radius_km = qid, sitelinks, radius
+        o.points = [(lat, lon, convert.K_SINGLE | convert.K_ANCHOR)]
+        if ring_km:
+            dy = ring_km / geo.KM_PER_DEG
+            dx = dy / math.cos(math.radians(lat))
+            o.flags |= convert.F_AREA
+            o.extra["rings"] = [[(lon - dx, lat - dy), (lon - dx, lat + dy),
+                                 (lon + dx, lat + dy), (lon + dx, lat - dy)]]
+        return o, (label, "")
+
+    def _merged(self, *spots, lab=None):
+        objs, en = zip(*spots)
+        return convert.find_overlaps(list(objs), list(en), lab or {}, set())
+
+    def test_overlap_must_not_merge(self):
+        S = self._spot
+        self.assertEqual(self._merged(         # a site on an island is not the island
+            S("heritage", "Laurisilva of Madeira", 32.76, -16.98, 6.9, 19, "Q1"),
+            S("island", "Madeira Island", 32.73, -16.97, 14.9, 47, "Q2", "ne", 20)), {})
+        self.assertEqual(self._merged(         # a shared demonym
+            S("range", "Tajik National Academy of Sciences Range", 38.8, 72.1, 35, 27, "Q3"),
+            S("national_park", "Pamir National Park", 38.74, 72.12, 91, 41, "Q4"),
+            lab={"Q4": {"vi": "Vườn quốc gia Tajik"}}), {})
+        self.assertEqual(self._merged(         # a shared word for "park" (Indonesian)
+            S("heritage", "Laponia", 67.33, 17.58, 54.7, 37, "Q5"),
+            S("national_park", "Sarek National Park", 67.29, 17.67, 25, 37, "Q6"),
+            lab={"Q5": {"id": "Taman Nasional Laponia"}, "Q6": {"id": "Taman Nasional Sarek"}}), {})
+        self.assertEqual(self._merged(
+            S("national_park", "Dunes of Texel National Park", 53.1, 4.81, 5, 14, "Q7"),
+            S("island", "Texel", 53.08, 4.83, 12, 40, "Q8")), {})
+
+    def test_overlap_must_merge(self):
+        S = self._spot
+        self.assertEqual(self._merged(         # only generic words left: compared as they are
+            S("national_park", "Grand Canyon National Park", 36.1, -112.1, 39, 63, "Q1"),
+            S("canyon", "Grand Canyon", 36.1, -112.2, 45, 116, "Q2")), {0: 1})
+        self.assertEqual(self._merged(         # a park named after its island
+            S("national_park", "Rakiura National Park", -46.98, 167.81, 23, 27, "Q3"),
+            S("island", "Stewart Island/Rakiura", -46.97, 167.88, 22, 57, "Q4", "ne", 25)), {0: 1})
+        self.assertEqual(self._merged(         # the exact name wins over a closer namesake
+            S("national_park", "Shantar Islands National Park", 54.93, 137.7, 28, 21, "Q5"),
+            S("island", "Bolshoy Shantar", 54.95, 137.71, 24, 23, "Q6"),
+            S("island_group", "Shantar Islands", 54.82, 137.6, 47, 31, "Q7", "ne", 50)), {0: 2})
+
+    def test_shape_takes_point_first(self):
+        """Jostedalsbreen: the NE shape takes the point's QID, then the park joins the shape."""
+        S = self._spot
+        shape = S("glacier", "Jostedalsbreen", 61.688, 7.111, 17.4, 20, None, "ne", 17)
+        d = self._merged(
+            shape,
+            S("glacier", "Jostedal Glacier", 61.711, 6.924, 13.2, 40, "Q654352"),
+            S("national_park", "Jostedalsbreen National Park", 61.72, 6.92, 20, 22, "Q185602"),
+            lab={"Q654352": {"de": "Jostedalsbreen"}})
+        self.assertEqual(d, {1: 0, 2: 0})
+        self.assertEqual((shape[0].qid, shape[0].sitelinks), ("Q654352", 40))
+        self.assertTrue(shape[0].extra["qid_approx"])
+
+    def test_no_qid_sitelinks_cap(self):
+        b = convert.Builder("", "", {})
+        b.items, b.unesco = {}, set()
+        for key, want in (("glacier", 20), ("lake", 30), ("region", 300)):
+            o = convert.Obj(key, "ne")
+            b.attach(o, {"scalerank": "0", "name": "X"})
+            self.assertEqual(o.sitelinks, want, key)
+
+    def test_small_landmass_in_city(self):
+        b = convert.Builder("", "", {})
+        b.items, b.en_labels = {}, {}
+        S = self._spot
+        city = S("city", "London", 51.5, -0.12, 24, 300, "Q84")[0]
+        inside = S("peninsula", "Isle of Dogs", 51.489, -0.019, 8, 31, "Q1")[0]
+        famous = S("island", "Famous", 51.489, -0.019, 8, 90, "Q2")[0]
+        at_sea = S("island", "Skerry", 53.5, -5.0, 0.5, 45, "Q3")[0]
+        b.objects = [city, inside, famous, at_sea]
+        b.drop_small_landmasses()
+        self.assertEqual(b.objects, [city, famous, at_sea])
+
     def test_norm_name(self):
         self.assertEqual(convert.norm_name("Mt. Vesuvius"), convert.norm_name("Mount Vesuvius"))
         self.assertEqual(convert.norm_name("Greenland Ice Sheet"), convert.norm_name("Greenland ice sheet"))

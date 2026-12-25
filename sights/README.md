@@ -11,7 +11,7 @@ Only sources without obligations are used.
 
 | Source | What | Licence | How |
 |---|---|---|---|
-| [Natural Earth](https://www.naturalearthdata.com) 5.1.2 (latest release, 2022-05-13) | country / region polygons, populated places, marine polygons, physical regions, elevation points, lakes, rivers, glaciers, playas, reefs, ice shelves | public domain | official CDN, versioned path `https://naciscdn.org/naturalearth/5.1.2/<scale>/<category>/<layer>.zip` (same files as the `v5.1.2` tag of `nvkelso/natural-earth-vector`) |
+| [Natural Earth](https://www.naturalearthdata.com) 5.1.2 (latest release, 2022-05-13) | country / map-unit / region polygons, populated places, marine polygons, physical regions, elevation points, lakes, rivers, glaciers, playas, reefs, ice shelves | public domain | official CDN, versioned path `https://naciscdn.org/naturalearth/5.1.2/<scale>/<category>/<layer>.zip` (same files as the `v5.1.2` tag of `nvkelso/natural-earth-vector`) |
 | [Wikidata](https://www.wikidata.org) | items by type: QID, coordinates (P625), matched class, numbers (population, elevation, prominence, area, length, height, diameter…), sitelinks count, country (P17), labels and descriptions | CC0 | SPARQL, `https://query.wikidata.org/sparql`, one query per type |
 
 Not used, on purpose: Wikidata geoshapes (P3896) and Commons map data (often derived from
@@ -61,7 +61,7 @@ to the scripts; archives are read in place, not unpacked).
 
 ## Running
 
-    python3 -I fetch_ne.py                     # ~30 archives, ~55 MB, about a minute
+    python3 -I fetch_ne.py                     # 31 archives, ~50 MB, about a minute
     python3 -I fetch_wikidata.py               # classes + items + labels, see below
     python3 -I fetch_wikidata.py --types river,lake --steps items
     python3 -I fetch_wikidata.py --date 2026-12-24 --steps labels   # resume a run

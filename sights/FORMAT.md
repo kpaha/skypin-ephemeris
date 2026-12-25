@@ -58,7 +58,7 @@ A reader rejects other magic, version, record sizes or a size mismatch.
 |---:|---|---|---|
 | 0 | u8 | type | type code (table below); **unknown codes: skip the object** |
 | 1 | u8 | flags | bit 0 night-visible (city lights) · 1 UNESCO World Heritage · 2 area (contour/interior points) · 3 line (river) · 4 national capital · 5 has a polygon in POLYGONS · 6 upright (summit, waterfall, dam: no foreshortening) · 7 size is a default guess |
-| 2 | u8 | prominence | `round(64·log10(1 + sitelinks))`; for Natural Earth features without a Wikidata item, sitelinks are taken from NE `scalerank` (0→300, 1→200, 2→120, 3→80, 4→50, 5→30, 6→20, 7→12, 8→8, 9→5, 10→3, 11→2, ≥12→1) |
+| 2 | u8 | prominence | `round(64·log10(1 + sitelinks))`; for Natural Earth features without a Wikidata item, sitelinks are taken from NE `scalerank` (0→300, 1→200, 2→120, 3→80, 4→50, 5→30, 6→20, 7→12, 8→8, 9→5, 10→3, 11→2, ≥12→1), for physical features at most 30, glaciers and ice shelves 20 |
 | 3 | u8 | radius | visible radius `50 m · 2^(v/16)`, 0 = unknown. Point objects: the disk the model uses (cities from population, summits from prominence, areas from area); sampled objects: equivalent radius √(area/π), lines: half the length (informational) |
 | 4 | u8 | step | sampling step of contour/interior/line points in 0.25 km units (0 = single point); each such point stands for ±step/2 |
 | 5 | u8 | flags2 | bit 0 **unnamed**: the object has no name in any language (large Natural Earth ice fields); the app labels it with the type name ("Glacier") · bit 1 **approximate QID**: the QID in QIDS was matched by name and position (or by a glacier point inside the ice field), not given by Natural Earth or Wikidata itself; do not show a Wikipedia article for it without care · other bits 0 |
@@ -156,6 +156,15 @@ else NE `pop_min`, else NE `pop_max`; never the metro population):
 (London 8.8 M → 24 km, Paris 2.1 M → 13 km, 50 000 → 2.5 km). The metro population only decides
 whether a NE place is selected (≥ 50 000, or ≥ 20 000 with ≥ 40 sitelinks, or a capital).
 
+What is one object (converter rules, no effect on the layout): differently named objects are merged
+when type, footprint and name agree. The whole proper name of one (without "National Park",
+"Lake", "Mount"…) must be among the labels of the other; one shared word is not enough, except
+between a Natural Earth shape without an item and a Wikidata point of the same type, where the
+shape takes the point's QID (approximate). A protected area merges with an island only when it is
+named after it (Siberut National Park), not when it lies on it (Laurisilva of Madeira). Small
+Wikidata islands and peninsulas (< 20 km² or of unknown area, < 60 sitelinks) inside a city disk
+are left out, and an item labelled "… National Park" never becomes an island or a glacier.
+
 ### POLYGONS
 
     u32 count
@@ -168,7 +177,7 @@ whether a NE place is selected (≥ 50 000, or ≥ 20 000 with ≥ 40 sitelinks,
 
 varint = LEB128 (7 bits per byte, low first); zigzag `(v << 1) ^ (v >> 63)`. Rings are open (the
 last vertex is not repeated). Point-in-polygon uses the even-odd rule over all rings (holes
-included). Polygons: countries (NE admin-0 10m, simplified 2 km), admin-1 regions (10m, 3 km),
+included). Polygons: countries (NE admin-0 10m, simplified 2 km), admin-1 regions and UK map units (10m, 3 km),
 oceans/seas/bays/straits (NE marine 10m, 2 km), mega areas (3 km); rings < 10 km² dropped.
 Simplification is per polygon, so neighbouring borders may gap or overlap by a few km.
 
@@ -176,7 +185,10 @@ Admin-1 is kept only where it is a meaningful level: all admin-1 units of a coun
 when the country's median unit is below 500 km² (United Kingdom: 232 units, median 288 km² —
 London boroughs, metropolitan districts; Slovenia, Latvia, North Macedonia, Kosovo, Malta and small
 island states). Whole countries only, so "under us" never shows a patchwork; there the country is
-the finest level.
+the finest level, unless Natural Earth divides it into at least two map units (`admin_0_map_units`)
+with a median of at least 500 km²: those become its `region` objects. Today that is the United
+Kingdom only: England, Scotland, Wales, Northern Ireland. Countries that keep their admin-1
+(Belgium: provinces) get no map units.
 
 "Under us" = every object whose polygon contains the position (country, region, sea or ocean,
 mega area); those objects are left out of the "visible from the window" lists at that moment.
@@ -188,7 +200,7 @@ The numeric part of each object's Wikidata QID (`Q84` → 84), 0 = none, in OBJE
 fetch Wikipedia intros / lead photos before the flight; readers that do not need it skip the
 section. Reliability is in `flags2` bit 1: clear = the QID is Natural Earth's own `wikidataid` or the
 Wikidata item the object comes from; set = matched by the converter (same English label inside the
-NE polygon / within 30 km of the NE point, a Wikidata glacier inside a NE ice field, or a same-name
+NE polygon / within 30 km of the NE point, a Wikidata glacier inside a NE ice field, or a same-name or same-type
 Wikidata point merged into a NE shape).
 
 ## Names files
@@ -228,7 +240,7 @@ The reader builds the offsets by a prefix sum of the lengths (one pass at open).
  "generated": "2026-12-25",
  "licence": "Natural Earth: public domain; Wikidata: CC0",
  "sources": {"naturalearth": "5.1.2", "wikidata": "2026-12-24"},
- "objects": 29749, "points": 270249, "polygons": 4412,
+ "objects": 29735, "points": 270231, "polygons": 4416,
  "languages": ["en", "ru", "…"],
  "files": [
   {"name": "sights-base.bin.gz", "kind": "base", "bytes": 2749475, "raw_bytes": 4048430, "sha256": "…"},

@@ -178,6 +178,25 @@ JUNK_CLASSES = {
 # Wikidata-only points whose English label says "underwater" are dropped too (seamount chains,
 # reefs that are typed as something else, e.g. a UNESCO site).
 JUNK_NAME = re.compile(r"seamount|\breefs?\b|\bshoals?$|\bbank$", re.I)
+# A protected area that Wikidata also types as an island, island group, peninsula or glacier (a
+# P31 quirk: "Dunes of Texel National Park" is an island, El Cocuy National Park a glacier) is
+# not that feature. For items whose English (or "mul") label says so, PROTECTED_FIRST is tried
+# before PRIORITY and PROTECTED_SKIP_TYPES are never used; an item that passes no other rule is
+# dropped. Canyons, bays and lakes too small for the national_park rule keep their type: there
+# the park is the feature (Samariá Gorge National Park).
+PROTECTED_LABEL = re.compile(r"\b(national ?park|nationaal park|nationalpark|parque nacional|"
+                             r"parc national|parco nazionale|park narodowy|nature reserve|"
+                             r"natuurreservaat|nature park|naturpark|wildlife refuge)\b", re.I)
+PROTECTED_FIRST = ["national_park"]
+PROTECTED_SKIP_TYPES = {"island", "island_group", "peninsula", "glacier"}
+# Small Wikidata islands / peninsulas inside a city disk (Isle of Dogs and Kowloon are city
+# districts, Elephantine and Île Saint-Louis river islands, Odaiba a waterfront): a point of a
+# landmass type whose area is unknown or below SMALL_LANDMASS_IN_CITY_KM2 that lies inside the
+# urban disk of a city is dropped unless it has SMALL_LANDMASS_MIN_SITELINKS (the city is what
+# is seen). Small islands in open water stay (a 2 km² island in the sea is a sight nearby).
+SMALL_LANDMASS_TYPES = {"island", "island_group", "peninsula"}
+SMALL_LANDMASS_IN_CITY_KM2 = 20.0
+SMALL_LANDMASS_MIN_SITELINKS = 60
 # settlement: an item must have a P31 in the human-settlement tree whose label is not junk.
 SETTLEMENT_BAD_LABEL = re.compile(r"former|submerged|proposed|planned|abandoned|historic|ghost|"
                                   r"deserted|ruin|neighbo|district|quarter|block|borough|ward|"
@@ -261,10 +280,26 @@ DUP_KM = 25
 #    natural feature (OVERLAP_NATURAL), or a Natural Earth shape without a Wikidata item and a
 #    Wikidata point of the same type (the shape then takes the QID, marked approximate);
 #  - their footprints coincide: radii within OVERLAP_RATIO of each other, centres closer than
-#    OVERLAP_CENTRE × the larger radius, the smaller centre inside the larger polygon if any;
-#  - some Latin-script label of one (any app language, NE name fields) shares a proper-name word
-#    (>= 4 letters, not in OVERLAP_GENERIC) with some label of the other ("Eryri" is the
-#    Spanish/French label of Snowdonia): Wikidata labels act as aliases.
+#    OVERLAP_CENTRE × the larger radius, the smaller centre inside the larger polygon if any
+#    (shape + point of the same type: the point inside the shape or within its radius);
+#  - their names agree: the whole *name key* of one (its English label without designation
+#    words — national park, reserve, heritage… — and without generic geographic words — mount,
+#    lake, island…; when nothing is left, the label without designation words, "Grand Canyon")
+#    is among the words of some label of the other (any app language, NE name fields: Wikidata
+#    labels act as aliases, "Eryri" is the Spanish/French label of Snowdonia). One shared word is
+#    not enough ("Tajik National Academy of Sciences Range" / Pamir National Park, "Taman
+#    Nasional Laponia" / "Taman Nasional Sarek");
+#  - a protected area and a landmass (OVERLAP_LANDMASS: island, island group, peninsula) only
+#    when the protected area's whole key is among the landmass's names, i.e. it is named after
+#    the island (Siberut National Park, Isle Royale, Rakiura National Park / Stewart
+#    Island/Rakiura): a site on an island is not the island (Laurisilva of Madeira, the Amami
+#    heritage site, Dunes of Texel National Park);
+#  - a NE shape and a Wikidata point of the same type (the point inside the shape): one shared
+#    name word is enough (Tiligul Liman / Tylihul Estuary).
+# Pairs with the same name key both ways go first (Shantar Islands National Park -> Shantar
+# Islands rather than Bolshoy Shantar), then the closer ones.
+# Shape + point pairs are merged first, so the shape carries the point's QID and position into
+# the merges with protected areas (Jostedalsbreen + Jostedal Glacier + Jostedalsbreen NP).
 # The one with a shape (then more sitelinks) is kept; it takes the UNESCO flag, the larger disk
 # (point objects) and the specific type when it was only "heritage". No chains through a dropped
 # object: each merge is checked on its own pair.
@@ -272,24 +307,38 @@ OVERLAP_PROTECTED = {"national_park", "heritage"}
 OVERLAP_NATURAL = {"range", "glacier", "plateau", "canyon", "valley", "desert", "plain",
                    "region_natural", "wetland", "delta", "island", "island_group", "lake",
                    "volcano", "salt_lake"}
+OVERLAP_LANDMASS = {"island", "island_group", "peninsula"}
 OVERLAP_RATIO = 0.3
 OVERLAP_CENTRE = 0.5
+# Designation words (protected areas, in the app languages after norm_name) and filler words:
+# never part of a name key.
+OVERLAP_DESIGNATION = set("""
+national nationalpark nationalparks nationale nationaal nationaux nazionale nacional nacionales
+narodowy narodni nasional milli ulusal parki park parks parc parque parco parcul taman vuon quoc
+reserve reserva riserva reservat rezerwat naturale nature natural naturpark naturreservat
+natuurreservaat protected protegida protegido area areas conservation world heritage site sites
+unesco biosphere wilderness koruma alani alanı khu bao ton
+with della delle dello degli from their
+""".split())
+# Generic geographic words: part of a name key only when nothing else is left.
 OVERLAP_GENERIC = set("""
-national nationalpark nationale nationaux nazionale nacional nacionales narodowy narodni
-nasional milli parki park parc parque parco parcul reserve reserva riserva reservat rezerwat
-naturale nature natural naturpark naturreservat protected protegida area areas conservation
-world heritage site sites unesco biosphere marine forest forests wilderness
-mount mountain mountains monts montes monti montagne montagnes montanas gebirge gory pegunungan
-range ranges sierra cordillera massif glacier glaciers glaciar ghiacciaio gletscher lodowiec
-buzul icefield ice cap lake lakes lago laghi lacs lacul jezioro danau gola valley valle vallee
-canyon canon gorge desert desierto deserto plateau meseta altopiano hochebene island islands
-isla islas isle iles ilha ilhas isola isole insel inseln wyspa wyspy pulau ada adasi region
-regional upper lower north south east west northern southern eastern western great
-grand greater little lesser mount saint sankt santa santo sainte with della delle dello degli
+marine forest forests mount mountain mountains monts montes monti montagne montagnes montanas
+gebirge gory pegunungan range ranges sierra cordillera massif glacier glaciers glaciar
+ghiacciaio gletscher lodowiec buzul icefield ice cap lake lakes lago laghi lacs lacul jezioro
+danau gola valley valle vallee canyon canon gorge desert desierto deserto plateau meseta
+altopiano hochebene island islands isla islas isle iles ilha ilhas isola isole insel inseln
+wyspa wyspy pulau adasi region regional upper lower north south east west northern southern
+eastern western great grand greater little lesser saint sankt santa santo sainte
 """.split())
 
 # Equivalent sitelinks of a Natural Earth feature without a Wikidata item, by scalerank.
 SCALERANK_SITELINKS = [300, 200, 120, 80, 50, 30, 20, 12, 8, 5, 3, 2, 1, 1, 1]
+# ... capped for physical features (not countries, regions, cities): a NE scalerank 0 ice shelf
+# or lake centreline without a Wikidata item is no Mont Blanc (Abbott Ice Shelf, Rennick
+# Glacier, McLeod Bay had 300). Glaciers and ice shelves (mostly Antarctic, many unvisited
+# names) lower still.
+NO_QID_MAX_SITELINKS = {"glacier": 20, "default": 30}
+NO_QID_UNCAPPED = {"country", "region", "city"}
 
 # Polygons section ("what is under us"): which NE layers, simplification tolerance (km), rings
 # below POLY_MIN_RING_KM2 are dropped (small islands do not matter for "under us").
@@ -301,6 +350,15 @@ POLY_SOURCES = [("ne_10m_admin_0_countries", "country", 2.0),
 # 288 km² — London boroughs, metropolitan districts; also Slovenia, Latvia, North Macedonia,
 # Malta and small island states). Whole countries, so "under us" never shows a patchwork.
 ADMIN1_MIN_MEDIAN_KM2 = 500
+# Where admin-1 is dropped as too fine, NE map units (admin_0_map_units) fill the gap when the
+# country has at least two and they are not fine themselves (median >= ADMIN1_MIN_MEDIAN_KM2;
+# not the atolls of US Minor Outlying Islands, Antigua / Barbuda, Cocos / Christmas): United Kingdom -> England, Scotland, Wales, Northern Ireland (type
+# "region"; names from the NE name_xx fields, QID from NE wikidataid). Elsewhere map units are
+# not used: they are either the whole country, overseas parts that admin-1 already has (French
+# Guiana, Azores, Svalbard) or a level above admin-1 (Belgian regions over provinces, Vojvodina,
+# Iraqi Kurdistan, Zanzibar), which would make "under us" three names deep.
+MAP_UNITS = "ne_10m_admin_0_map_units"
+MAP_UNITS_MIN_PER_COUNTRY = 2
 MEGA_POLY_TOL_KM = 3.0         # mega areas (below) also go to the polygons section
 POLY_MIN_RING_KM2 = 10.0
 POLY_QUANT = 1e-3              # polygon vertices in units of 1e-3° (zigzag varint deltas)
@@ -812,6 +870,9 @@ class Builder:
         else:                                  # no item, or a junk item: keep NE data only
             o.qid = qid or None
             o.sitelinks = ne_sitelinks(rec)
+            if o.key not in NO_QID_UNCAPPED:
+                o.sitelinks = min(o.sitelinks, NO_QID_MAX_SITELINKS.get(
+                    o.key, NO_QID_MAX_SITELINKS["default"]))
             o.extra["no_wd"] = True
         return it if o.qid and not o.extra.get("no_wd") else None
 
@@ -1106,6 +1167,7 @@ class Builder:
         before = collections.Counter()
         after = collections.Counter()
         why = collections.Counter()
+        retyped = collections.Counter()
         for it in self.items.values():
             for t in it.types:
                 before[t] += 1
@@ -1125,9 +1187,15 @@ class Builder:
                 why["is a country"] += 1
                 continue
             chosen = None
-            for t in PRIORITY:
+            protected = bool(PROTECTED_LABEL.search(self.en_labels.get(it.qid, "")))
+            order = PROTECTED_FIRST + [t for t in PRIORITY if t not in PROTECTED_FIRST] \
+                if protected else PRIORITY
+            for t in order:
                 if t not in it.types:
                     continue
+                if protected and t in PROTECTED_SKIP_TYPES:
+                    retyped[t] += 1
+                    continue          # "Dunes of Texel National Park" is not an island
                 if t == "settlement" and (not (it.classes & self.settle_good) or
                                           it.classes & self.settle_bad or
                                           it.qid in self.admin_qids):
@@ -1161,6 +1229,37 @@ class Builder:
         self.stats["wd_before"] = dict(before)
         self.stats["wd_points_after"] = dict(after)
         self.stats["wd_skip_reasons"] = dict(why)
+        self.stats["wd_protected_label_types_skipped"] = dict(retyped)
+
+    def drop_small_landmasses(self):
+        """SMALL_LANDMASS_*: small Wikidata islands / peninsulas inside a city disk."""
+        cities = collections.defaultdict(list)
+        for o in self.objects:
+            if o.key == "city":
+                la, lo, _ = o.points[0]
+                cities[(math.floor(la), math.floor(lo))].append((la, lo, o.radius_km))
+        drop, examples = set(), []
+        for o in self.objects:
+            if o.key not in SMALL_LANDMASS_TYPES or not o.src.startswith("wd:") or \
+                    o.sitelinks >= SMALL_LANDMASS_MIN_SITELINKS:
+                continue
+            it = self.items.get(o.qid)
+            a = it.props.get("P2046") / 1e6 if it and it.props.get("P2046") else None
+            la, lo, _ = o.points[0]
+            why = None
+            if a is None or a < SMALL_LANDMASS_IN_CITY_KM2:
+                for dr in (-1, 0, 1):
+                    for dc in (-1, 0, 1):
+                        for cla, clo, r in cities[(math.floor(la) + dr, math.floor(lo) + dc)]:
+                            if geo.haversine_km(la, lo, cla, clo) < r:
+                                why = f"inside a city, {'area unknown' if a is None else f'{a:.2f} km²'}"
+            if why:
+                drop.add(id(o))
+                examples.append(f"{self.en_labels.get(o.qid, o.qid)} ({o.key} {o.qid} "
+                                f"sl {o.sitelinks}): {why}")
+        self.objects = [o for o in self.objects if id(o) not in drop]
+        self.stats["small_landmasses_dropped"] = len(drop)
+        self.stats["small_landmass_examples"] = sorted(examples)
 
     def dedupe_cities(self):
         cities = [o for o in self.objects if o.key == "city"]
@@ -1217,6 +1316,31 @@ class Builder:
                 self.admin_qids.add(o.qid)
                 self.objects.append(o)
                 self.ne_kept[layer] += 1
+            if key == "region":
+                self.map_units(fine)
+
+    def map_units(self, fine):
+        """MAP_UNITS as regions for the countries whose admin-1 units are too fine."""
+        recs = [(rec, g) for rec, g in self.layer(MAP_UNITS)
+                if g is not None and g[0] == "polygon" and rec.get("adm0_a3") in fine]
+        areas = collections.defaultdict(list)
+        for rec, g in recs:
+            areas[rec.get("adm0_a3")].append(geo.polygon_area_km2([r for r in g[1] if len(r) >= 3]))
+        ok = {c for c, a in areas.items() if len(a) >= MAP_UNITS_MIN_PER_COUNTRY and
+              statistics.median(a) >= ADMIN1_MIN_MEDIAN_KM2}
+        used = {}
+        for rec, g in recs:
+            if rec.get("adm0_a3") not in ok:
+                continue
+            o = Obj("region", MAP_UNITS)
+            self.attach(o, rec)
+            o.flags |= F_POLYGON
+            o.rings = [r for r in g[1] if len(r) >= 3]
+            self.admin_qids.add(o.qid)
+            self.objects.append(o)
+            self.ne_kept[MAP_UNITS] += 1
+            used.setdefault(rec.get("adm0_a3"), []).append(rec.get("name_en") or rec.get("name"))
+        self.stats["map_units_used"] = used
 
     def build(self):
         t0 = time.time()
@@ -1247,6 +1371,7 @@ class Builder:
         self.ne_points()
         self.wd_points()
         self.dedupe_cities()
+        self.drop_small_landmasses()
         self.stats["t_build_objects"] = round(time.time() - t0, 1)
         # sampling
         for o in self.objects:
@@ -1351,75 +1476,123 @@ def find_duplicates(objects, en_rows):
     return dups
 
 
-def _overlap_compatible(oa, ob):
+def _overlap_kind(oa, ob):
+    """None (never one thing), "absorb" (a NE shape without a Wikidata item and a Wikidata point
+    of the same type), "landmass" (protected area + island / peninsula) or "same"."""
     a, b = oa.key, ob.key
     if a in OVERLAP_PROTECTED or b in OVERLAP_PROTECTED:
-        return (a in OVERLAP_PROTECTED or a in OVERLAP_NATURAL) and \
-            (b in OVERLAP_PROTECTED or b in OVERLAP_NATURAL)
+        if not ((a in OVERLAP_PROTECTED or a in OVERLAP_NATURAL) and
+                (b in OVERLAP_PROTECTED or b in OVERLAP_NATURAL)):
+            return None
+        return "landmass" if a in OVERLAP_LANDMASS or b in OVERLAP_LANDMASS else "same"
     # two natural features only when one is a Natural Earth shape without a Wikidata item and
     # the other a Wikidata point of the same type (Jostedalsbreen / Jostedal Glacier); two items
     # with their own QIDs are too often near-misses (Hebrides / Outer Hebrides)
     if a == b and (oa.qid is None) != (ob.qid is None):
         shape, point = (oa, ob) if oa.qid is None else (ob, oa)
-        return not shape.src.startswith("wd:") and point.src.startswith("wd:")
-    return False
+        if not shape.src.startswith("wd:") and point.src.startswith("wd:"):
+            return "absorb"
+    return None
 
 
 _LATIN_WORD = re.compile(r"^[a-z]{4,}$")
 
 
-def name_words(labels):
-    """Proper-name words of a set of labels: Latin script, >= 4 letters, not generic."""
+def label_words(labels):
+    """All words of a set of labels: Latin script, >= 4 letters (after norm_name)."""
     out = set()
     for s in labels:
         for w in norm_name(s).split():
-            if _LATIN_WORD.match(w) and w not in OVERLAP_GENERIC:
+            if _LATIN_WORD.match(w):
                 out.add(w)
     return out
 
 
-def find_overlaps(objects, en_rows, lab, skip):
+def name_key(label):
+    """The words that make a name (OVERLAP_*): no designation or filler words, no generic
+    geographic words unless nothing else is left. Empty for non-Latin labels."""
+    core = label_words([label]) - OVERLAP_DESIGNATION
+    return frozenset(core - OVERLAP_GENERIC or core)
+
+
+def names_agree(kind, oa, key_a, words_a, ob, key_b, words_b):
+    """Name test of an overlap pair (OVERLAP_*), by pair kind:
+    "same": the whole name key of one is among the other's words;
+    "landmass": the protected area's whole key is among the landmass's words (named after it);
+    "absorb" (same type, point inside the shape): one word of a key is among the other's words."""
+    if kind == "absorb":
+        return bool(key_a & words_b or key_b & words_a)
+    ab = bool(key_a) and key_a <= words_b
+    ba = bool(key_b) and key_b <= words_a
+    if kind == "landmass":
+        return ab if oa.key in OVERLAP_PROTECTED else ba
+    return ab or ba
+
+
+def find_overlaps(objects, en_rows, lab, skip, log=None):
     """{dropped index: kept index} for differently named objects that are one thing
-    (OVERLAP_*). Kept objects are updated in place. skip: indexes already dropped."""
+    (OVERLAP_*). Kept objects are updated in place. skip: indexes already dropped.
+    log: optional list, gets (dropped, kept, kind) in merge order."""
     types = OVERLAP_PROTECTED | OVERLAP_NATURAL
-    cand = []
-    words = {}
+    anchors = {}
+    words, keys = {}, {}
     for i, o in enumerate(objects):
         if i in skip or o.key not in types or not o.points or o.extra.get("unnamed"):
             continue
         a = next((p for p in o.points if p[2] & K_ANCHOR), o.points[0])
-        cand.append((a[0], a[1], i))
-        words[i] = name_words([en_rows[i][0], *o.ne_names.values(),
-                               *(lab.get(o.qid, {}).values() if o.qid else ())])
-    cand.sort()
+        anchors[i] = [(a[0], a[1])]
+        words[i] = label_words([en_rows[i][0], *o.ne_names.values(),
+                                *(lab.get(o.qid, {}).values() if o.qid else ())])
+        keys[i] = name_key(en_rows[i][0]) or name_key(o.ne_names.get("name", ""))
 
     def rank(i):
         o = objects[i]
         return (bool(o.flags & (F_AREA | F_LINE | F_POLYGON)), o.sitelinks, o.key != "heritage")
-    pairs = []
-    for x, (la, lo, i) in enumerate(cand):
-        for la2, lo2, k in cand[x + 1:]:
-            if la2 - la > 2.0:
-                break
-            oi, ok = objects[i], objects[k]
-            if not _overlap_compatible(oi, ok) or not words[i] & words[k]:
-                continue
-            ri, rk = max(oi.radius_km, 0.1), max(ok.radius_km, 0.1)
-            if min(ri, rk) / max(ri, rk) < OVERLAP_RATIO:
-                continue
-            d = geo.haversine_km(la, lo, la2, lo2)
-            if d > OVERLAP_CENTRE * max(ri, rk):
-                continue
-            big, small, sp = (oi, ok, (la2, lo2)) if ri >= rk else (ok, oi, (la, lo))
-            rings = big.extra.get("rings")
-            if rings and not geo.point_in_rings(sp[1], sp[0], rings):
-                continue
-            pairs.append((d, i, k))
+
+    def find_pairs(dropped):
+        cand = sorted((la, lo, i) for i, pts in anchors.items() if i not in dropped
+                      for la, lo in pts)
+        best = {}
+        for x, (la, lo, i) in enumerate(cand):
+            for la2, lo2, k in cand[x + 1:]:
+                if la2 - la > 2.0:
+                    break
+                if i == k:
+                    continue
+                oi, ok = objects[i], objects[k]
+                kind = _overlap_kind(oi, ok)
+                if kind is None or not names_agree(kind, oi, keys[i], words[i],
+                                                   ok, keys[k], words[k]):
+                    continue
+                ri, rk = max(oi.radius_km, 0.1), max(ok.radius_km, 0.1)
+                if min(ri, rk) / max(ri, rk) < OVERLAP_RATIO:
+                    continue
+                d = geo.haversine_km(la, lo, la2, lo2)
+                if kind == "absorb":
+                    shape, pt = (oi, (la2, lo2)) if oi.qid is None else (ok, (la, lo))
+                    rings = shape.extra.get("rings")
+                    if not (rings and geo.point_in_rings(pt[1], pt[0], rings)) and \
+                            d > max(shape.radius_km, 0.1):
+                        continue
+                else:
+                    if d > OVERLAP_CENTRE * max(ri, rk):
+                        continue
+                    big, small, sp = (oi, ok, (la2, lo2)) if ri >= rk else (ok, oi, (la, lo))
+                    rings = big.extra.get("rings")
+                    if rings and not geo.point_in_rings(sp[1], sp[0], rings):
+                        continue
+                # same name key both ways first (Shantar Islands NP -> Shantar Islands, not
+                # Bolshoy Shantar), then by distance
+                exact = bool(keys[i]) and keys[i] == keys[k]
+                pk = (min(i, k), max(i, k))
+                order = (0 if kind == "absorb" else 1, not exact, d)
+                if pk not in best or order < best[pk][0]:
+                    best[pk] = (order, kind)
+        return sorted((*order, i, k, kind) for (i, k), (order, kind) in best.items())
+
     dropped = {}
-    for d, i, k in sorted(pairs):
-        if i in dropped or k in dropped:
-            continue
-        keep, drop = (i, k) if rank(i) >= rank(k) else (k, i)
+
+    def merge(keep, drop, kind):
         ko, do = objects[keep], objects[drop]
         ko.flags |= do.flags & F_UNESCO
         if ko.qid is None and do.qid:            # the shape takes the item's identity
@@ -1430,6 +1603,26 @@ def find_overlaps(objects, en_rows, lab, skip):
         if not ko.flags & (F_AREA | F_LINE | F_POLYGON) and not do.flags & (F_AREA | F_LINE | F_POLYGON):
             ko.radius_km = max(ko.radius_km, do.radius_km)
         dropped[drop] = keep
+        if log is not None:
+            log.append((drop, keep, kind))
+
+    # 1. NE shapes take their Wikidata point (QID, labels and the point's position as a second
+    #    centre for the merges below)
+    for ph, _, d, i, k, kind in find_pairs(dropped):
+        if ph != 0 or i in dropped or k in dropped:
+            continue
+        shape, pt = (i, k) if objects[i].qid is None else (k, i)
+        if objects[shape].qid is not None:     # took another point already
+            continue
+        merge(shape, pt, kind)
+        anchors[shape] += anchors[pt]
+        words[shape] |= words[pt]
+    # 2. everything else
+    for ph, _, d, i, k, kind in find_pairs(dropped):
+        if i in dropped or k in dropped:
+            continue
+        keep, drop = (i, k) if rank(i) >= rank(k) else (k, i)
+        merge(keep, drop, kind)
     return dropped
 
 
@@ -1573,12 +1766,14 @@ def main():
     stats["dropped_duplicates"] = len(dups)
     stats["duplicate_examples"] = [f"{names['en'][j][0]} ({objects[j].key} {objects[j].qid}) = "
                                    f"{objects[i].key} {objects[i].qid}" for j, i in list(dups.items())[:40]]
-    over = find_overlaps(objects, names["en"], lab, dups)
+    over_log = []
+    over = find_overlaps(objects, names["en"], lab, dups, log=over_log)
     stats["dropped_overlaps"] = len(over)
     stats["overlap_merges"] = [
         f"{names['en'][j][0]} ({objects[j].key} {objects[j].qid} sl {objects[j].sitelinks}) -> "
         f"{names['en'][i][0]} ({objects[i].key} {objects[i].qid} sl {objects[i].sitelinks})"
-        for j, i in sorted(over.items(), key=lambda x: -objects[x[0]].sitelinks)]
+        f"{' [shape takes the point]' if kind == 'absorb' else ''}"
+        for j, i, kind in sorted(over_log, key=lambda x: -objects[x[0]].sitelinks)]
     dups = {**dups, **over}
     keep = [i for i, (label, _) in enumerate(names["en"])
             if (label or objects[i].extra.get("unnamed")) and i not in dups]
