@@ -37,9 +37,12 @@ HTTP requests use the generic User-Agent `sights-data-prototype/0.1 (offline res
   `_labels.rq` are the helper queries.
 - `inventory.py` — reads the raw files in place and writes `raw/INVENTORY.md` (counts, attribute
   coverage and quantiles, label coverage per language, NE ↔ Wikidata join).
-- `convert.py` — raw data → `raw/out/` (base file, 18 names files, `manifest.json`, `stats.json`,
+- `convert.py` — raw data → `raw/out/` (base file, 18 names files, outlines, `manifest.json`, `stats.json`,
   `report-objects.tsv.gz` for eyeballing). All type codes, thresholds, junk lists and sampling
   steps are the tables at the top ("TABLES").
+- `shapes.py` — outlines of the objects for the object card's map → `sights-shapes.bin.gz`
+  (simplified for the card's size, cut shapes joined at the antimeridian, coastlines for islands
+  that exist only as a Wikidata point); writer and reference reader.
 - `geo.py` — shapefile/dbf reader (straight from the zip), spherical helpers, area/length,
   contour/interior/line sampling, Douglas-Peucker, varints.
 - `read_sights.py` — reference reader and visibility model (window sector, depression, night,
@@ -67,7 +70,7 @@ to the scripts; archives are read in place, not unpacked).
     python3 -I fetch_wikidata.py --date 2026-12-24 --steps labels   # resume a run
     python3 -I inventory.py                    # writes raw/INVENTORY.md
 
-Convert and check (≈ 20 s and ≈ 10 s on a laptop, a few hundred MB of RAM):
+Convert and check (≈ 100 s, most of it the outlines, and ≈ 10 s on a laptop, a few hundred MB of RAM):
 
     python3 -I convert.py                      # raw/ -> raw/out/ (latest Wikidata run)
     python3 -I convert.py --wd 2026-12-24 --ne 5.1.2 --out raw/out-test
@@ -150,7 +153,9 @@ are in the same release and are not listed in the manifest.
    - the reference reader (`read_sights.Sights`) loads the base and every names file (magic,
      version, record sizes, offsets, grid, names count = object count); header counts = manifest;
    - size budget (PLAN §19): base ≤ 6 MB gzip (`MAX_BASE_BYTES`), each names file ≤ 3 MB
-     (`MAX_NAMES_BYTES`);
+     (`MAX_NAMES_BYTES`), outlines ≤ 3.5 MB (`MAX_SHAPES_BYTES`);
+   - outlines (`shapes` in the manifest): size and sha256, the reader accepts them for this very
+     base file, every shape decodes, France, the Nile and Lake Baikal have one;
    - objects ≥ 80 % (`MIN_RATIO`) of the published release's `objects`; the previous manifest is
      downloaded with `gh` from release `sights` of the current repository (env `PREV_MANIFEST`:
      a file, or `none`); without a previous release ≥ 25 000 (`MIN_OBJECTS`);

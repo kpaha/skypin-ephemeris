@@ -34,6 +34,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import geo  # noqa: E402
+import shapes  # noqa: E402
 
 RAW = os.environ.get("SIGHTS_RAW") or os.path.join(HERE, "raw")   # as in common.py
 
@@ -401,6 +402,7 @@ POINT = struct.Struct(">HHI")                   # lat, lon offsets in the cell (
 POINT_FRAC = 65536
 GRID_CELLS = 180 * 360
 POLY_DIR = struct.Struct(">IiiiiI")             # object u32, bbox (1e-5°), data offset -> 24
+SHAPES_FILE = "sights-shapes.bin.gz"
 NAMES_HEADER = struct.Struct(">4sHHI8s")        # magic, version, reserved, count, lang -> 20
 
 # =============================================================================================
@@ -1841,6 +1843,14 @@ def main():
     stats["points_per_type"] = dict(pts_type)
     stats["objects_per_source"] = dict(collections.Counter(o.src for o in objects))
     stats["t_total"] = round(time.time() - t0, 1)
+    # outlines for the object card, in a file of their own: base and names files do not change
+    polygons = shapes.Polygons(b.layer)
+    shapes.finer_shapes(polygons, objects, stats)
+    shapes.find_shapes(polygons, objects, stats)
+    data, shape_info = shapes.shapes_bytes(objects, base, created)
+    e = write_gz(os.path.join(args.out, SHAPES_FILE), data)
+    stats["shapes"] = dict(shape_info, **e)
+    stats["t_total"] = round(time.time() - t0, 1)
     manifest = {
         "format": VERSION, "generated": args.date,
         "licence": "Natural Earth: public domain; Wikidata: CC0",
@@ -1848,6 +1858,8 @@ def main():
         "objects": n, "points": info["points"], "polygons": info["polygons"],
         "languages": [lang for lang, _, _ in APP_LANGS],
         "files": files,
+        # not in "files": apps before the shapes reject a manifest with a file name they do not know
+        "shapes": dict(name=SHAPES_FILE, format=shapes.VERSION, count=shape_info["shapes"], **e),
     }
     with open(os.path.join(args.out, "manifest.json"), "w") as f:
         json.dump(manifest, f, indent=1, ensure_ascii=False)

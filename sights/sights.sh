@@ -22,7 +22,7 @@
 #                    installed and authenticated, else the floor applies
 #   MIN_RATIO=0.8    objects must be >= MIN_RATIO x the previous release ...
 #   MIN_OBJECTS=25000  ... or >= MIN_OBJECTS when there is no previous release
-#   MAX_BASE_BYTES=6000000  MAX_NAMES_BYTES=3000000   gzip size budget (PLAN §19: 3–6 MB, 2–3 MB)
+#   MAX_BASE_BYTES=6000000  MAX_NAMES_BYTES=3000000  MAX_SHAPES_BYTES=3500000   gzip size budget (PLAN §19: 3–6 MB, 2–3 MB)
 #   BUILD_OK=0       makes publish upload only log.txt
 # Uses bash, python3 (standard library) and, for publish and the previous manifest, gh.
 set -euo pipefail
@@ -103,7 +103,8 @@ build() {
   echo "$(ts) release gates (previous manifest: ${prev:-none})"
   if ! "${PY[@]}" "$HERE/check_out.py" "$OUT" ${prev:+--prev "$prev"} \
       --min-ratio "${MIN_RATIO:-0.8}" --floor "${MIN_OBJECTS:-25000}" \
-      --max-base "${MAX_BASE_BYTES:-6000000}" --max-names "${MAX_NAMES_BYTES:-3000000}"; then
+      --max-base "${MAX_BASE_BYTES:-6000000}" --max-names "${MAX_NAMES_BYTES:-3000000}" \
+      --max-shapes "${MAX_SHAPES_BYTES:-3500000}"; then
     rm -f "$OUT/manifest.json"
     exit 1
   fi
@@ -115,13 +116,13 @@ build() {
 publish() {
   if ! gh release view "$TAG" >/dev/null 2>&1; then
     gh release create "$TAG" --title "Sights: what is visible from the window (Natural Earth + Wikidata)" --notes \
-"Monthly conversion for SkyPin's \"what is visible from the window\": one world base file (objects, 1° point grid, country/region/sea polygons) and one names file per app language. Start from manifest.json. Format: sights/FORMAT.md in this repository.
+"Monthly conversion for SkyPin's \"what is visible from the window\": one world base file (objects, 1° point grid, country/region/sea polygons), one names file per app language and the outlines of the objects. Start from manifest.json. Format: sights/FORMAT.md in this repository.
 
 Data: Natural Earth (public domain) and Wikidata (CC0). Attribution is not required; the app shows \"Data: Wikidata, Natural Earth\"."
   fi
   if [ "${BUILD_OK:-1}" = "1" ] && [ -s "$OUT/manifest.json" ]; then
     local new old stale
-    new=$(manifest_get "$OUT/manifest.json" '"\n".join(f["name"] for f in m["files"])')
+    new=$(manifest_get "$OUT/manifest.json" '"\n".join(f["name"] for f in m["files"] + [m["shapes"]])')
     echo "uploading $(echo "$new" | wc -l | tr -d ' ') files"
     # Data files first, manifest last, so a reader never sees a manifest that points at missing files.
     echo "$new" | sed "s|^|$OUT/|" | xargs -n 50 gh release upload "$TAG" --clobber

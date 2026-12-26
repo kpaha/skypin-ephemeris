@@ -13,7 +13,7 @@ Sources: Natural Earth (public domain) for every shape, Wikidata (CC0) for names
 sitelinks, numbers and the coordinates of point objects. Nothing else.
 
 Reference implementation: `convert.py` (writer), `read_sights.py` (reader and visibility model),
-`test_convert.py` (tests).
+`shapes.py` (writer and reader of the outlines), `test_convert.py` (tests).
 
 ## Files
 
@@ -21,6 +21,7 @@ Reference implementation: `convert.py` (writer), `read_sights.py` (reader and vi
 |---|---|
 | `sights-base.bin.gz` | header, OBJECTS, GRID, POINTS, POLYGONS, QIDS |
 | `names-<lang>.bin.gz` | label and short description of every object, one file per language: `en ru de es fr it pt-BR pl tr uk ar hi id ja ko kk vi zh-CN` (`id` = Indonesian, Android's legacy `in`) |
+| `sights-shapes.bin.gz` | outlines of the objects for the object card's map ("Shapes file" below); optional for the visibility model |
 | `manifest.json` | versions, counts, file sizes and sha256 |
 
 Objects are addressed by their index (0-based) in OBJECTS; names files hold one entry per
@@ -232,6 +233,73 @@ The reader builds the offsets by a prefix sum of the lengths (one pass at open).
   and description; others as is. Natural Earth `name_xx` fills label gaps (no Kazakh in NE).
   English is the last fallback (the reader's).
 
+## Shapes file
+
+`sights-shapes.bin`, version 1 (2026-12-26): the real outline of every object that has one, for a
+small map that shows the **whole object**. The base file cannot give it: its contour and line points
+are unordered samples, its polygons are simplified for "under us" by a fixed 2–3 km. Everything is
+Natural Earth 10m, simplified for a card of 360 × 200 dp (312 × 152 dp for the object): at most
+0.5 dp off (0.65 dp with rounding), whatever the object's size. Zoomed in further it looks coarse.
+
+A shapes file belongs to exactly one base file: compare `baseCrc32`. Objects without an entry (cities,
+summits, bridges…, small features Natural Earth does not have) are shown as a point at their anchor.
+
+### Header (40 bytes, big-endian)
+
+| Offset | Type | Field | Meaning |
+|---:|---|---|---|
+| 0 | 4 B | magic | ASCII `SKYO` |
+| 4 | u16 | version | `1` |
+| 6 | u16 | entryBytes | `24` |
+| 8 | u32 | created | `YYYYMMDD`, as in the base file |
+| 12 | u32 | objectCount | objectCount of the base file |
+| 16 | u32 | baseCrc32 | CRC-32 (zlib) of the raw base file; also the CRC field at the end of `sights-base.bin.gz` |
+| 20 | u32 | shapeCount | |
+| 24 | u32 | directoryOffset | `40` |
+| 28 | u32 | dataOffset | = 40 + 24·shapeCount |
+| 32 | u32 | dataBytes | dataOffset + dataBytes = file size |
+| 36 | u32 | reserved | 0 |
+
+A reader rejects other magic, version, entry size, a size mismatch or another base file.
+
+### Directory (24 bytes each, sorted by object: binary search)
+
+`u32 object · i32 latMin · i32 lonMin · i32 latMax · i32 lonMax (1e-5°) · u32 offset` (into the data).
+
+The box is the **frame** to show, not always the box of all parts: for countries, regions and island
+groups far-off parts are outside it (France without Guiana), unless less than half of the area
+would be inside (Kiribati). `lonMin` is within ±180; `lonMax` may be **above 180** for a shape across
+the antimeridian, and so may vertex longitudes (up to 540): the shape is continuous, never cut at
+±180 there. A frame can be a few metres small; the reader sets a minimum size or maximum zoom.
+
+### Data, per shape
+
+    u8 unitExp                      vertices are in units of 1e-5° · 2^unitExp
+    varint partCount                ≥ 1
+    per part:
+        varint h                    kind = h & 3, vertexCount = h >> 2
+        vertexCount × (zigzag-varint dx, zigzag-varint dy)      dx = longitude, dy = latitude
+
+Deltas run through the whole shape: the first vertex from 0, every other one from the previous,
+also into the next part. varint / zigzag as in POLYGONS.
+
+| kind | Part |
+|---:|---|
+| 0 | line (rivers, canals), ≥ 2 vertices |
+| 1 | outer ring, ≥ 3 vertices, open (the first vertex is not repeated) |
+| 2 | hole of the outer ring before it, ≥ 3 vertices, open |
+| 3 | reserved: skip the part |
+
+A shape has either lines or rings, the largest first. Ring direction carries no meaning.
+Islands smaller than 1.5 dp are thinned to one per 4 dp and may be boxes: draw rings with a stroke,
+so that they stay visible.
+
+Where the shapes come from: the object's own Natural Earth feature; for islands, island groups and
+ice caps of the hand-drawn regions layer the coastline (`ne_10m_land`, `ne_10m_minor_islands`) or ice
+(`ne_10m_glaciated_areas`) inside it, when the areas agree; for Wikidata-only islands, lakes,
+reservoirs, salt lakes and glaciers the nameless polygon under the point (or, for a known area,
+within 2 km of it) whose area is 0.4–2.5 × the item's (no area known: a polygon up to 5 000 km²).
+
 ## manifest.json
 
 ```json
@@ -242,12 +310,17 @@ The reader builds the offsets by a prefix sum of the lengths (one pass at open).
  "sources": {"naturalearth": "5.1.2", "wikidata": "2026-12-24"},
  "objects": 29735, "points": 270231, "polygons": 4416,
  "languages": ["en", "ru", "…"],
+ "shapes": {"name": "sights-shapes.bin.gz", "format": 1, "count": 10911, "bytes": 2069000, "raw_bytes": 2390000, "sha256": "…"},
  "files": [
   {"name": "sights-base.bin.gz", "kind": "base", "bytes": 2749475, "raw_bytes": 4048430, "sha256": "…"},
   {"name": "names-ru.bin.gz", "kind": "names", "lang": "ru", "bytes": 307470, "raw_bytes": 1431265, "sha256": "…"}
  ]
 }
 ```
+
+The shapes file has its own key and must **not** be listed in `files`: readers from before it
+reject a manifest whose `files` contain a name they do not know. They ignore unknown top-level
+keys, so `format` stays 2. A reader without `shapes` in the manifest works without outlines.
 
 `bytes`/`sha256` describe the gzip file as downloaded, `raw_bytes` the decompressed size.
 

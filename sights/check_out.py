@@ -11,6 +11,8 @@ Checks (every failure is listed, exit 1 if any):
   - the files load with the reference reader (read_sights.Sights: magic, version, record sizes,
     section offsets, grid, every names file has the base's object count) and the counts in the
     header match the manifest;
+  - the outlines ("shapes" in the manifest, not in "files"): size and sha256, the reader accepts
+    them for this very base file, every shape decodes, France, the Nile and Lake Baikal have one;
   - size budget (android/PLAN.md §19: base 3–6 MB, a language 2–3 MB, gzip): base <= --max-base,
     every names file <= --max-names;
   - object count >= --min-ratio x the previous release's count (--prev, a manifest.json), or
@@ -33,6 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import convert  # noqa: E402
 import read_sights as rs  # noqa: E402
+import shapes  # noqa: E402
 
 BASE = "sights-base.bin.gz"
 
@@ -45,6 +48,7 @@ def main():
     ap.add_argument("--floor", type=int, default=25000)
     ap.add_argument("--max-base", type=int, default=6_000_000)
     ap.add_argument("--max-names", type=int, default=3_000_000)
+    ap.add_argument("--max-shapes", type=int, default=3_500_000)
     a = ap.parse_args()
     errors = []
     over_budget = []
@@ -112,6 +116,35 @@ def main():
     for k, v in (("objects", s.n_objects), ("points", s.n_points), ("polygons", len(s.poly_dir))):
         if m.get(k) != v:
             fail(f"{k}: header {v}, manifest {m.get(k)}")
+
+    # ---- outlines ----------------------------------------------------------------------------
+    e = m.get("shapes") or {}
+    try:
+        if e.get("name") != convert.SHAPES_FILE or e.get("format") != shapes.VERSION:
+            raise ValueError(f"manifest entry {e!r}")
+        with open(os.path.join(a.out, convert.SHAPES_FILE), "rb") as f:
+            data = f.read()
+        if len(data) != e.get("bytes") or hashlib.sha256(data).hexdigest() != e.get("sha256"):
+            raise ValueError("size or sha256 does not match the manifest")
+        with gzip.open(os.path.join(a.out, BASE)) as f:
+            base = f.read()
+        raw = gzip.decompress(data)
+        sh = shapes.Shapes(raw, base)
+        if (sh.objects, sh.count, len(raw)) != (s.n_objects, e.get("count"), e.get("raw_bytes")):
+            raise ValueError("counts do not match the base file or the manifest")
+        if len(data) > a.max_shapes:
+            raise ValueError(f"{len(data)} bytes gzip, over the budget of {a.max_shapes}")
+        for i in sh.index:
+            la0, lo0, la1, lo1 = (g := sh.get(i))["frame"]
+            if not g["parts"] or g["parts"][0][0] == shapes.HOLE or la0 > la1 or lo0 > lo1 or \
+                    not (-90 <= la0 and la1 <= 90 and -180.001 <= lo0 and lo1 <= 540):
+                raise ValueError(f"bad shape of object {i}")
+        for q in (142, 3392, 5513):
+            if not any(s.obj(i)["qid"] in (q, f"Q{q}") for i in sh.index):
+                raise ValueError(f"no shape for Q{q}")
+        print(f"ok   {sh.count} outlines, {len(data)} bytes (budget {a.max_shapes})")
+    except (OSError, EOFError, ValueError, IndexError) as x:
+        fail(f"{convert.SHAPES_FILE}: {x}")
 
     # ---- object count against the previous release -------------------------------------------
     prev = None

@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import convert  # noqa: E402
 import geo  # noqa: E402
 import read_sights as rs  # noqa: E402
+import shapes  # noqa: E402
 
 DAY = datetime.datetime(2026, 6, 15, 12, 0)      # noon UTC: sun high over 0°E in June
 NIGHT = datetime.datetime(2026, 12, 15, 0, 0)    # midnight UTC: sun far below over 0°E
@@ -577,6 +578,106 @@ class NamesTest(unittest.TestCase):
         self.assertEqual(convert.norm_name("Mt. Vesuvius"), convert.norm_name("Mount Vesuvius"))
         self.assertEqual(convert.norm_name("Greenland Ice Sheet"), convert.norm_name("Greenland ice sheet"))
         self.assertEqual(convert.norm_name("Lac Léman"), "lac leman")
+
+
+class ShapesTest(unittest.TestCase):
+    def _obj(self, key, **extra):
+        o = convert.Obj(key, "t")
+        o.extra.update(extra)
+        return o
+
+    def _file(self, *objects):
+        data, info = shapes.shapes_bytes(list(objects), b"base", 20261226)
+        return shapes.Shapes(data, b"base"), info
+
+    def test_roundtrip_hole_and_missing(self):
+        lake = [square(50, 10, 50), list(reversed(square(50.1, 10.1, 10)))]
+        sh, info = self._file(self._obj("city"), self._obj("lake", rings=lake), self._obj("city"),
+                              self._obj("river", parts=[[(1, 1), (2, 3)], [(2, 3), (3, 3.5)], [(5, 5), (6, 6)]]))
+        self.assertEqual((sh.count, sh.objects, sh.created), (2, 4, 20261226))
+        self.assertIsNone(sh.get(0))
+        self.assertIsNone(sh.get(2))
+        g = sh.get(1)
+        self.assertEqual([k for k, _ in g["parts"]], [shapes.OUTER, shapes.HOLE])
+        self.assertEqual([len(p) for _, p in g["parts"]], [4, 4])      # open rings
+        for (x, y), (u, v) in zip(sorted(g["parts"][0][1]), sorted(lake[0][:-1])):
+            self.assertAlmostEqual(x, u, delta=0.002)
+            self.assertAlmostEqual(y, v, delta=0.002)
+        self.assertEqual([(k, len(p)) for k, p in sh.get(3)["parts"]], [(shapes.LINE, 3), (shapes.LINE, 2)])
+        self.assertEqual(sh.get(3)["frame"], (1, 1, 6, 6))
+
+    def test_rejects_other_base_and_damage(self):
+        data, _ = shapes.shapes_bytes([self._obj("lake", rings=[square(0, 0, 9)])], b"base", 1)
+        for raw, base in ((data, b"other"), (data[:-1], b"base"), (b"XXXX" + data[4:], b"base"), (data[:20], b"base")):
+            with self.assertRaises(ValueError):
+                shapes.Shapes(raw, base)
+
+    def test_antimeridian_joined(self):
+        def rect(x0, y0, x1, y1):
+            return [(x0, y0), (x0, y1), (x1, y1), (x1, y0), (x0, y0)]
+        sh, _ = self._file(self._obj("island", rings=[rect(179, 10, 180, 11), rect(-180, 10, -178.5, 11)]))
+        g = sh.get(0)
+        self.assertEqual(len(g["parts"]), 1)
+        self.assertEqual(g["frame"], (10, 179, 11, 181.5))
+        self.assertAlmostEqual(geo.ring_area_km2(g["parts"][0][1]),
+                               geo.ring_area_km2(rect(0, 10, 2.5, 11)), delta=300)
+        # a side without a counterpart stays, moved next to the rest
+        parts = shapes.area_parts([rect(179, 10, 180, 11), rect(-180, 20, -179, 21)])
+        self.assertEqual(sorted(min(p[0] for p in r) for _, r in parts), [179, 180])
+
+    def test_repeats_dropped(self):
+        a, b = square(50, 10, 50), square(50.01, 10.01, 48)
+        self.assertEqual(len(shapes.area_parts([a, b])), 1)
+        line = [(x / 10, 0.0) for x in range(50)]
+        again = [(x / 10 + 0.05, 0.001) for x in range(40)]
+        self.assertEqual(len(shapes.line_parts([line, again], 0.01)), 1)
+
+    def test_frame_leaves_far_parts_out(self):
+        main, near, far = square(46, 0, 800), square(42, 9, 100), square(3, -54, 280)
+        for key, want in (("country", 9), ("lake", -50)):
+            f = shapes.collect(self._obj(key, rings=[main, near, far]))[1]
+            self.assertTrue(f[0] <= want, key)
+            self.assertEqual(f[0] > -1, key == "country")
+        atolls = [square(i * 5, i * 9, 5) for i in range(8)]
+        f = shapes.collect(self._obj("country", rings=atolls))[1]
+        self.assertGreater(f[2], 63)
+
+    def test_deviation_within_tolerance(self):
+        ring = [(20 + (5 + 0.3 * math.sin(9 * t)) * math.cos(-t), 45 + (3 + 0.2 * math.cos(7 * t)) * math.sin(-t))
+                for t in (i * math.pi / 1500 for i in range(3000))]
+        full = shapes.collect(self._obj("lake", rings=[ring]))
+        sh, _ = self._file(self._obj("lake", rings=[ring]))
+        got = sh.get(0)["parts"][0][1]
+        self.assertLess(len(got), 300)
+        limit = 1.5 * shapes.TOLERANCE_DP * shapes.dp_degrees(full[1])
+        m = [(x, shapes.merc_y(y)) for x, y in got]
+        for x, y in ring[::7]:
+            y = shapes.merc_y(y)
+            best = min(_segment(x, y, *a, *b) for a, b in zip(m, m[1:] + m[:1]))
+            self.assertLessEqual(best, limit)
+
+    def test_tiny_objects_keep_a_shape(self):
+        sh, _ = self._file(self._obj("island", rings=[square(12, 121, 0.05)]))
+        self.assertGreaterEqual(len(sh.get(0)["parts"][0][1]), 3)
+
+    def test_shape_found_by_position(self):
+        coast, other = square(10, 20, 30), square(10, 21, 200)
+        layers = {"ne_10m_land": [({}, ("polygon", [coast, other]))], "ne_10m_minor_islands": []}
+        def isl(lat, lon, area):
+            o = convert.Obj("island", "wd:island")
+            o.points, o.value = [(lat, lon, convert.K_SINGLE | convert.K_ANCHOR)], area
+            return o
+        fits, wrong, sea = isl(10.1, 20.1, 1000), isl(10.5, 21.5, 20), isl(30, 30, 900)
+        shapes.find_shapes(shapes.Polygons(layers.__getitem__), [fits, wrong, sea], {})
+        self.assertEqual(fits.extra["shape"][0], coast)
+        self.assertNotIn("shape", wrong.extra)       # an islet by a big island is not that island
+        self.assertNotIn("shape", sea.extra)
+
+
+def _segment(x, y, x1, y1, x2, y2):
+    dx, dy = x2 - x1, y2 - y1
+    t = max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy or 1)))
+    return math.hypot(x - x1 - t * dx, y - y1 - t * dy)
 
 
 if __name__ == "__main__":

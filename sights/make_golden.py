@@ -8,7 +8,8 @@ island and a bay, a polygon-only plain, cities, a lake, a river, a summit, a vol
 glacier, a waterfall, a dam, a UNESCO site, an object of an unknown type code and a few objects
 at the antimeridian — writes it with convert.py's writer (sights-base.bin.gz, names-en.bin.gz,
 names-ru.bin.gz) and runs read_sights.py / simulate.py over a set of queries. Expected outputs go
-to golden.json next to the files.
+to golden.json next to the files. The outlines (sights-shapes.bin.gz: a hole, a line in two parts,
+a ring joined across the antimeridian, objects without a shape) have their own golden-shapes.json.
 
 Default OUT_DIR: android/core/sights/src/test/resources/golden. The files are deterministic
 (gzip mtime 0), so re-running without changes gives identical bytes. Python 3 stdlib only.
@@ -26,6 +27,7 @@ sys.path.insert(0, HERE)
 import convert  # noqa: E402
 import geo  # noqa: E402
 import read_sights as rs  # noqa: E402
+import shapes  # noqa: E402
 import simulate  # noqa: E402
 
 DEFAULT_OUT = os.path.join(HERE, "..", "..", "android", "core", "sights", "src", "test",
@@ -67,6 +69,7 @@ def area(key, rings, sitelinks, qid=None):
     a = geo.polygon_area_km2(rings)
     convert.sample_area(o, rings, a, sum(geo.path_length_km(r) for r in rings))
     o.value = a
+    o.extra["rings"] = rings
     return o
 
 
@@ -111,6 +114,7 @@ def world():
     length = geo.path_length_km(path)
     convert.sample_line(river, [path], length)
     river.value = length
+    river.extra["parts"] = [path, [(9.7, 47.8), (10.2, 48.1), (10.4, 48.6)]]
     river.qid = "Q1008"
     add(river, "Goldriver", "a river", "Золотая", "")
     la, lo = dest(90, 40)
@@ -150,7 +154,8 @@ def world():
     unk.code = 99                       # a type code from a future version: readers skip it
     add(unk, "Future Thing", "", "")
     add(single("city", 65.0, -179.8, 5.0, 25, convert.F_NIGHT, 100_000), "Datelinia", "", "")
-    add(single("mountain", 65.2, 179.6, 2.0, 30, convert.F_UPRIGHT, 2000), "Peak 180", "", "")
+    peak = add(single("mountain", 65.2, 179.6, 2.0, 30, convert.F_UPRIGHT, 2000), "Peak 180", "", "")
+    peak.extra["shape"] = [rect(65.0, 179.4, 65.4, 180.0), rect(65.0, -180.0, 65.4, -179.7)]
     # a second, tiny city right next to Bigtown (two single points in one cell)
     la, lo = dest(95, 10, (big.points[0][0], big.points[0][1]))
     add(single("city", la, lo, 1.2, 5, convert.F_NIGHT, 20_000), "Suburbia", "", "Субурбия")
@@ -325,6 +330,18 @@ def main():
 
     with open(os.path.join(out, "golden.json"), "w") as f:
         json.dump(g, f, indent=0, ensure_ascii=False, sort_keys=True)
+        f.write("\n")
+    for o in objs:                      # the object of a future type: the writer needs a known one
+        if o.code not in convert.TYPES:
+            o.code = convert.CODE["city"]
+    data, _ = shapes.shapes_bytes(objs, base, CREATED)
+    convert.write_gz(os.path.join(out, "sights-shapes.bin.gz"), data)
+    sh = shapes.Shapes(data, base)
+    with open(os.path.join(out, "golden-shapes.json"), "w") as f:
+        json.dump({"created": sh.created, "objects": sh.objects, "base_crc32": sh.base_crc,
+                   "count": sh.count, "line": shapes.LINE, "outer": shapes.OUTER, "hole": shapes.HOLE,
+                   "shapes": [{"object": i, "name": W[i][1], "shape": sh.get(i)} for i in range(len(objs))]},
+                  f, indent=0, ensure_ascii=False, sort_keys=True)
         f.write("\n")
     print(f"{out}: {s.n_objects} objects, {s.n_points} points, {len(s.poly_dir)} polygons, "
           f"{len(g['cases'])} cases, {sum(len(c['visible']) for c in g['cases'])} visible entries")
