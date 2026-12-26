@@ -1,0 +1,87 @@
+{
+ "format": 1,
+ "generated": "2026-12-26",
+ "licence": "CC BY-SA 4.0: intros of English Wikipedia articles, translated by AI",
+ "files": [
+  {
+   "name": "wiki-ar.bin.gz",
+   "lang": "ar",
+   "count": 200,
+   "bytes": 36154,
+   "raw_bytes": 126282,
+   "sha256": "cdd90ad425b44646406deb5041cd4a6d3fb6fd84e1d4c2ff4f51bc6da3a76118"
+  },
+  {
+   "name": "wiki-hi.bin.gz",
+   "lang": "hi",
+   "count": 5666,
+   "bytes": 1011956,
+   "raw_bytes": 5673527,
+   "sha256": "ee234017d3333693e4bf4dd29ed667cf4e720174140d8a4838ff80270112700b"
+  },
+  {
+   "name": "wiki-id.bin.gz",
+   "lang": "id",
+   "count": 1695,
+   "bytes": 228436,
+   "raw_bytes": 720142,
+   "sha256": "73a9c3d77ac316c9e3f68f8e9da39ef0d836613294ac8a08f8bbf93bb790ac0f"
+  },
+  {
+   "name": "wiki-ja.bin.gz",
+   "lang": "ja",
+   "count": 498,
+   "bytes": 65577,
+   "raw_bytes": 225070,
+   "sha256": "be1ab2e57d4ccb80eede4dfb7d47e58e0ec20960a4e62ffef52570e4b98b3c53"
+  },
+  {
+   "name": "wiki-kk.bin.gz",
+   "lang": "kk",
+   "count": 5781,
+   "bytes": 1040308,
+   "raw_bytes": 4505797,
+   "sha256": "96aafe71ca4fe93403adca6bccb6c4decf4ef81196c1f4471b336d40ef1ed8a3"
+  },
+  {
+   "name": "wiki-ko.bin.gz",
+   "lang": "ko",
+   "count": 400,
+   "bytes": 56199,
+   "raw_bytes": 171683,
+   "sha256": "8f2a777380423a2ed81b21c0f3b9ea55e61c70560590d6d89b617d8b84a51445"
+  },
+  {
+   "name": "wiki-pt-BR.bin.gz",
+   "lang": "pt-BR",
+   "count": 300,
+   "bytes": 36312,
+   "raw_bytes": 114025,
+   "sha256": "1f30d0add2190eb3f69d008171c35ecf43453cbb8f9a2498d9e1f8cd46cd0777"
+  },
+  {
+   "name": "wiki-tr.bin.gz",
+   "lang": "tr",
+   "count": 300,
+   "bytes": 48858,
+   "raw_bytes": 133345,
+   "sha256": "3aa43b0b93732009ecbaf2d1ad09a9d773c57c71dadbb4ae08289d1f5e8342cd"
+  },
+  {
+   "name": "wiki-uk.bin.gz",
+   "lang": "uk",
+   "count": 100,
+   "bytes": 18861,
+   "raw_bytes": 74349,
+   "sha256": "59c0c9fffc7704b19d1897850f6bacc3ef3b727a320fd940d3d0d2c9f1900eea"
+  },
+  {
+   "name": "wiki-vi.bin.gz",
+   "lang": "vi",
+   "count": 1492,
+   "bytes": 231699,
+   "raw_bytes": 753767,
+   "sha256": "b433305bb230178b7eedc12285e692ee2d589fe81d9a3cead7e5ea51dd666536"
+  }
+ ]
+}

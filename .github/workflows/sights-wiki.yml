@@ -1,0 +1,47 @@
+name: Translated Wikipedia intros
+
+on:
+  push:
+    branches: [sights-wiki]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sights-wiki
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: sights-wiki
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the files against the manifest
+        working-directory: files
+        run: |
+          python3 - <<'PY'
+          import gzip, hashlib, json, os
+          m = json.load(open('manifest.json'))
+          names = {f['name'] for f in m['files']}
+          assert names and names | {'manifest.json'} == set(os.listdir('.')), 'files and manifest differ'
+          for f in m['files']:
+              b = open(f['name'], 'rb').read()
+              assert len(b) == f['bytes'] and hashlib.sha256(b).hexdigest() == f['sha256'], f['name']
+              assert len(gzip.decompress(b)) == f['raw_bytes'], f['name']
+              print(f['name'], f['count'], 'texts')
+          PY
+      - name: Publish
+        working-directory: files
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --latest=false \
+            --title "Translated Wikipedia intros" \
+            --notes "Introductions of English Wikipedia articles translated by AI, for the SkyPin app. CC BY-SA 4.0, authors: English Wikipedia contributors; texts shortened and translated. See the branch sights-wiki."
+          gh release upload "$TAG" *.bin.gz --clobber
+          gh release upload "$TAG" manifest.json --clobber
+          gh release view "$TAG" --json assets --jq '.assets[].name' | while read -r a; do
+            [ -e "$a" ] || gh release delete-asset "$TAG" "$a" --yes
+          done
