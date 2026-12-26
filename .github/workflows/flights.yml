@@ -1,0 +1,89 @@
+# Lives at .github/workflows/flights.yml of kpaha/skypin-ephemeris; the scripts are in flights/ there.
+name: Flights (routes and times by flight number)
+
+on:
+  schedule:
+    # Weekly, Tuesday and, for a run GitHub skipped or cut, Wednesday (UTC). The archive of a day is
+    # there at about 03:30 of the next one. A run takes only the days that have no list yet: seven a
+    # week, 2.8 GB each, one after the other; Wednesday's has one or two.
+    - cron: "23 6 * * 2"
+    - cron: "47 6 * * 3"
+  workflow_dispatch:
+    inputs:
+      max_days:
+        description: "At most so many new day lists in this run"
+        default: "14"
+      max_changed:
+        description: "Share of the numbers that may get another first route"
+        default: "0.1"
+      min_ratio:
+        description: "Airlines, numbers and observed lines: at least this share of the previous edition"
+        default: "0.9"
+      ignore_previous:
+        description: "Do not compare with the published edition"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ["flights/**", ".github/workflows/flights.yml"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: flights
+  cancel-in-progress: false
+
+jobs:
+  flights:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    defaults:
+      run:
+        working-directory: flights
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Each list is uploaded as soon as it is made: a cut run loses at most one day's work.
+      - name: Day lists
+        id: days
+        continue-on-error: true
+        timeout-minutes: 280
+        env:
+          MAX_DAYS: ${{ inputs.max_days || '14' }}
+        run: |
+          mkdir -p out
+          df -h . | tail -1
+          set -o pipefail
+          ./flights.sh days 2>&1 | tee out/days.txt
+
+      - name: Build, check
+        id: build
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          MAX_CHANGED: ${{ inputs.max_changed || '0.1' }}
+          MIN_RATIO: ${{ inputs.min_ratio || '0.9' }}
+          PREV_DIR: ${{ inputs.ignore_previous && 'none' || '' }}
+        run: |
+          set -o pipefail
+          ./flights.sh build out 2>&1 | tee out/log.txt
+
+      - name: Publish as the branch "flights"
+        if: steps.build.outcome == 'success'
+        run: ./flights.sh publish out
+
+      - name: Result
+        if: always()
+        run: |
+          cat out/days.txt out/log.txt > out/all.txt 2>/dev/null || true
+          gh release upload flights-days out/all.txt --clobber || true
+          if [ "${{ steps.days.outcome }}" != success ] || [ "${{ steps.build.outcome }}" != success ]; then
+            echo "::error::day lists, build or a release gate failed, see all.txt"; exit 1
+          fi

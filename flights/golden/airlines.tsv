@@ -1,0 +1,8 @@
+# Invented data for tests
+# ZZC and ZZD have no file, against FORMAT.md: a reader must cope with that (as with a failed download)
+	ZZC	No Code Air
+8Z	ZZD	Digit First Airways
+broken line
+zq	ZZE	Bad Code Air
+ZQ	ZZA	Example Airways
+ZQ	ZZB	Éxample Régional	future column
