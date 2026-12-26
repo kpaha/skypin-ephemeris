@@ -1,0 +1,95 @@
+{
+ "format": 1,
+ "generated": "2026-12-26",
+ "licence": "CC BY-SA 4.0: intros of English Wikipedia articles, translated by AI",
+ "files": [
+  {
+   "name": "wiki-ar.bin.gz",
+   "lang": "ar",
+   "count": 400,
+   "bytes": 66964,
+   "raw_bytes": 240603,
+   "sha256": "2eb9b0fa295b8224caad29551d2641494aa6aa203ae8eac4a100b2e3356de8d9"
+  },
+  {
+   "name": "wiki-es.bin.gz",
+   "lang": "es",
+   "count": 100,
+   "bytes": 12116,
+   "raw_bytes": 37672,
+   "sha256": "7340f3f5d92b005afcdfd631a6a61fc37793a3326dfddc8b99e296a6cc37ef62"
+  },
+  {
+   "name": "wiki-hi.bin.gz",
+   "lang": "hi",
+   "count": 6466,
+   "bytes": 1146911,
+   "raw_bytes": 6425694,
+   "sha256": "e73ad5072c30b1a660001f95bae922288672f744f78d9326b3d9085097ff751f"
+  },
+  {
+   "name": "wiki-id.bin.gz",
+   "lang": "id",
+   "count": 2195,
+   "bytes": 290513,
+   "raw_bytes": 917713,
+   "sha256": "58b25fd466de26d0c3e4bd148e541e103a8d7e44e0744d84aeb1868ca0c77430"
+  },
+  {
+   "name": "wiki-ja.bin.gz",
+   "lang": "ja",
+   "count": 798,
+   "bytes": 103332,
+   "raw_bytes": 363803,
+   "sha256": "1f2e97a34247a40e15736b5333eb3e73825c88f91a1007e474c214d33bd9eb3f"
+  },
+  {
+   "name": "wiki-kk.bin.gz",
+   "lang": "kk",
+   "count": 6581,
+   "bytes": 1174980,
+   "raw_bytes": 5093846,
+   "sha256": "efdf00109c4a7b3219f6ae89d1c9d9ea05f20621f1503e72feccb9d162af4629"
+  },
+  {
+   "name": "wiki-ko.bin.gz",
+   "lang": "ko",
+   "count": 700,
+   "bytes": 96259,
+   "raw_bytes": 301124,
+   "sha256": "b5f8016e90a2f4b7da5769c432e8c48e6335c5c72ffd85dffc397f66830b1fc5"
+  },
+  {
+   "name": "wiki-pt-BR.bin.gz",
+   "lang": "pt-BR",
+   "count": 500,
+   "bytes": 60769,
+   "raw_bytes": 192318,
+   "sha256": "d226816f87458d0db4f9bd5bcad045e580b5b21f56ffc2171ac4c52a528d0c74"
+  },
+  {
+   "name": "wiki-tr.bin.gz",
+   "lang": "tr",
+   "count": 500,
+   "bytes": 80540,
+   "raw_bytes": 221945,
+   "sha256": "20a2180ed0efe2a2c79d4652e1e23141084cde911c3ad8bae68c6728cea2fb30"
+  },
+  {
+   "name": "wiki-uk.bin.gz",
+   "lang": "uk",
+   "count": 200,
+   "bytes": 37911,
+   "raw_bytes": 148456,
+   "sha256": "8ef8373a7923c5de59b069514d5f2bd8caae1b0d739834c07ab0d9003c5063ab"
+  },
+  {
+   "name": "wiki-vi.bin.gz",
+   "lang": "vi",
+   "count": 1892,
+   "bytes": 289473,
+   "raw_bytes": 943943,
+   "sha256": "d7365877e1a057e96366a0e6cfa1c07795b140ae5c4fbae418563e5d687a4476"
+  }
+ ]
+}
