@@ -208,3 +208,8 @@ def aliases(path, airports):
                 except ValueError:
                     pass
     return out
+
+
+def plausible(a, b, minutes):
+    """May a flight between two airports take so long? 1200 km/h over the ground is the fastest jet stream."""
+    return km(a.lat, a.lon, b.lat, b.lon) / 20 - 5 <= minutes <= 1200

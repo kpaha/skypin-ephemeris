@@ -237,9 +237,15 @@ class Build(unittest.TestCase):
     def test_part_of_the_table_route(self):
         got = built([day_rows(("1", "BBBB", "CCCC", 760, 850))], {"1": ("AAAA", "BBBB", "CCCC")})[0]
         self.assertEqual(got, [("AAAA-BBBB-CCCC", "-;1440,90,3,1,20260701")])
-        busy = [("9", "AAAA", "CCCC", 60 * i, 60 * i + 50) for i in range(4)]
+        busy = [("9", "AAAA", "CCCC", 60 * i, 60 * i + 110) for i in range(4)]
         days = [day_rows(("1", "BBBB", "CCCC", 760, 850), *busy, *[("8", "BBBB", "AAAA", 60 * i, 60 * i + 50) for i in range(4)], day=i) for i in range(5)]
         self.assertIn(("BBBB-CCCC", "1440,90," + days_text(5) + ",5,20260705"), built(days, {"1": ("AAAA", "BBBB", "CCCC")})[0])
+
+    def test_impossible_speed(self):
+        rows = day_rows(("1", "AAAA", "CCCC", 600, 640), ("1", "AAAA", "CCCC", 605, 700), ("2", "AAAA", "CCCC", 600, 640))
+        got, count = built([rows], {})
+        self.assertEqual(got, [("AAAA-CCCC", "1105,95,3,1,20260701")])     # 1430 km: not in 40 minutes
+        self.assertEqual(count["dropped: impossible duration"], 2)
 
     def test_midnight_halves(self):
         tail = ("1", "AAAA", None, 1400, 1439, "", (50.0, 5.0))

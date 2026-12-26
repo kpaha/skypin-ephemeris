@@ -85,8 +85,7 @@ def fits(line, places):
         if a not in places or b not in places:
             return False
         if leg:
-            d = common.km(places[a].lat, places[a].lon, places[b].lat, places[b].lon)
-            if not d / 20 - 5 <= leg.duration <= 1200:      # 1200 km/h over the ground is the fastest jet stream
+            if not common.plausible(places[a], places[b], leg.duration):
                 return False
             datetime.datetime.strptime(leg.last, "%Y%m%d")
     return True

@@ -285,7 +285,7 @@ def build(days, airlines, routes, airports, zones, until, count):
             count["dropped: not an airline for passengers"] += 1    # air forces, business jets, schools
         elif common.is_positioning(a, f.number):
             count["dropped: positioning flight"] += 1
-        elif not 4 <= f.on - f.off <= 20 * 60:
+        elif f.on - f.off < 4 or not common.plausible(airports[f.dep], airports[f.arr], f.on - f.off):
             count["dropped: impossible duration"] += 1
         else:
             flights[f.code, f.number].append(f)
