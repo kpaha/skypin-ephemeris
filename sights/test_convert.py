@@ -32,6 +32,15 @@ def square(lat0, lon0, side_km):
             (lon0, lat0)]
 
 
+class CapitalTest(unittest.TestCase):
+    def test_former_capitals_and_seats_of_government_are_not_capitals(self):
+        self.assertTrue(convert.is_capital("Admin-0 capital", "Amsterdam"))
+        self.assertTrue(convert.is_capital("Admin-0 capital alt", "Porto-Novo"))
+        for name in ("The Hague", "Kyoto", "Lagos", None):
+            self.assertFalse(convert.is_capital("Admin-0 capital alt", name))
+        self.assertFalse(convert.is_capital("Admin-1 capital", "Haarlem"))
+
+
 class SamplingTest(unittest.TestCase):
     def test_square_contour_and_interior(self):
         ring = square(0.0, 10.0, 100.0)

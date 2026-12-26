@@ -84,6 +84,16 @@ CODE = {v[0]: k for k, v in TYPES.items()}
 
 # Object flags (u8)
 F_NIGHT, F_UNESCO, F_AREA, F_LINE, F_CAPITAL, F_POLYGON, F_UPRIGHT, F_APPROX = (1 << i for i in range(8))
+
+# Natural Earth's "Admin-0 capital alt" mixes second capitals by law with former capitals and seats of government
+# (The Hague, Kyoto, Lagos, Tel Aviv): only the former are called a capital.
+SECOND_CAPITALS = {"Dodoma", "Lobamba", "Porto-Novo", "Sri Jayawardenepura Kotte"}
+
+
+def is_capital(featurecla: str, name: str | None) -> bool:
+    return featurecla == "Admin-0 capital" or (featurecla == "Admin-0 capital alt" and name in SECOND_CAPITALS)
+
+
 # Object flags2 (u8, the former reserved byte; v2)
 F2_UNNAMED = 1                 # no name in any language: the app labels it with its type name
 F2_QID_APPROX = 2              # the QID was matched by name / position, not given by the source
@@ -1366,7 +1376,7 @@ class Builder:
             own = (it.props.get("P1082") if it else None) or ne_pop_min or ne_pop
             o.extra["ne_pop"] = ne_pop_min or ne_pop or None
             set_values(o, it)
-            o.flags |= F_NIGHT | (F_CAPITAL if capital else 0)
+            o.flags |= F_NIGHT | (F_CAPITAL if is_capital(fc, rec.get("name")) else 0)
             o.radius_km = city_radius_km(own) if own else DEFAULT_RADIUS_KM["city"]
             if not own:
                 o.flags |= F_APPROX
