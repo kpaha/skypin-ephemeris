@@ -39,9 +39,12 @@ HTTP requests use the generic User-Agent `sights-data-prototype/0.1 (offline res
   coverage and quantiles, label coverage per language, NE ↔ Wikidata join).
 - `convert.py` — raw data → `raw/out/` (base file, 18 names files, outlines, `manifest.json`, `stats.json`,
   `report-objects.tsv.gz` for eyeballing). All type codes, thresholds, junk lists and sampling
-  steps are the tables at the top ("TABLES").
+  steps are the tables at the top ("TABLES"). `stats.json` → `ne_same_name_apart` lists the shapes
+  that carried the QID of a feature elsewhere and what became of them, `polders_cut` the lakes
+  whose "island" was joined to the land.
 - `shapes.py` — outlines of the objects for the object card's map → `sights-shapes.bin.gz`
-  (simplified for the card's size, cut shapes joined at the antimeridian, coastlines for islands
+  (simplified for the card's size, cut shapes joined at the antimeridian even when the halves were
+  drawn a little apart, coastlines for islands
   that exist only as a Wikidata point); writer and reference reader.
 - `geo.py` — shapefile/dbf reader (straight from the zip), spherical helpers, area/length,
   contour/interior/line sampling, Douglas-Peucker, varints.
@@ -199,3 +202,18 @@ The push starts the first run (about an hour); then check the release `sights` a
 Natural Earth: public domain. Wikidata: CC0. Attribution is not required; the app shows
 "Data: Wikidata, Natural Earth", and `manifest.json` carries
 "Natural Earth: public domain; Wikidata: CC0" in `licence`.
+
+### Known data errors, to correct in the converter
+
+- Rivers: Natural Earth lines with one QID or one name are joined however far apart they are; about
+  75 rivers have parts more than 100 km away, mostly other rivers of the same name (Colorado of
+  Argentina, Q270627, with the one of Arizona and Utah; Red, White, Black, Churchill…). Polygons are
+  already told apart (`JOIN_*` in `convert.py`); for lines real gaps (Yenisey, Congo) need care.
+- Ranges put together from several polygons have their area (km²) where the length (km) belongs:
+  Western Ghats (Q4527), Transantarctic Mountains (Q319671), Cordillera Blanca (Q804330).
+- "Alkaline" lakes of Natural Earth stay salt lakes when Wikidata does not say that they are fresh.
+  Probably fresh, to be checked: Lagoa Mirim (Q876280), Har Nuur (Q1445991), Airag Lake (Q2426550),
+  Lake Chamo (Q1060962), Lake Abaya (Q304933), Lake Hammar (Q2668029), Malheur Lake (Q3215037). The
+  other way round, some lakes that Wikidata calls salt are "lake" (North Aral Sea, Q3358037).
+- The outline of the IJsselmeer (Q4121) includes the Markermeer: one polygon in Natural Earth.
+- The Chukotka Mountains (Q1112796) end in a straight line at 180°: Natural Earth has no eastern part.

@@ -166,6 +166,14 @@ named after it (Siberut National Park), not when it lies on it (Laurisilva of Ma
 Wikidata islands and peninsulas (< 20 km² or of unknown area, < 60 sitelinks) inside a city disk
 are left out, and an item labelled "… National Park" never becomes an island or a glacier.
 
+Natural Earth polygons with one QID or one name are one object only when they lie close together (up
+to 50 km apart, big shapes up to half the sum of their sizes; 25 km when each has an item of its own
+or one alone has the item's area). Otherwise the one at the item's position keeps the QID; the other is
+an object of its own, with the item that lies inside it (approximate QID) or without one. A Natural
+Earth "Alkaline Lake" is a `lake`, not a `salt_lake`, when Wikidata calls it fresh. Land that Natural
+Earth draws as an island in a lake, but that only narrow channels cut off from the shore (Flevoland),
+is not part of the lake, nor are the channels.
+
 ### POLYGONS
 
     u32 count

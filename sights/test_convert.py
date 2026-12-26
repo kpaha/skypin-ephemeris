@@ -580,6 +580,106 @@ class NamesTest(unittest.TestCase):
         self.assertEqual(convert.norm_name("Lac Léman"), "lac leman")
 
 
+class LakePartsTest(unittest.TestCase):
+    """Natural Earth records that share a name or a QID; fresh "alkaline" lakes; polders."""
+
+    def _build(self, records, items, layer="ne_10m_lakes", cls="Lake"):
+        """records: (name, qid, ring[, class]); items: {qid: (label, lat, lon, km², type)}."""
+        b = convert.Builder("", "", {})
+        b.items = {}
+        for q, (label, lat, lon, km2, t) in items.items():
+            it = b.items[q] = convert.WdItem(q)
+            it.types, it.sitelinks, it.coord = [t], 10, (lat, lon)
+            if km2:
+                it.props["P2046"] = km2 * 1e6
+        b.unesco, b.fresh, b.label_qids = set(), getattr(self, "fresh", set()), set(b.items)
+        b.parts_of = convert.collections.defaultdict(list)
+        b.by_label = convert.collections.defaultdict(list)
+        for q, v in items.items():
+            b.by_label[convert.norm_name(v[0])].append(b.items[q])
+        b.stats_name_join, b.stats_retyped = (convert.collections.Counter() for _ in range(2))
+        rows = [({"name": n, "wikidataid": q, "featurecla": (c or [cls])[0]}, ("polygon", [ring]))
+                for n, q, ring, *c in records]
+        b.layer = lambda name: rows if name == layer else []
+        b.ne_polygons([])
+        return b, {(o.qid, round(geo.centroid(o.extra["rings"])[1])): o for o in b.objects}
+
+    def test_same_name_far_apart(self):
+        items = {"Q1": ("Lake Murray", -7, 141.5, 650, "lake"), "Q2": ("Lake Murray", 34, -81, None, "lake")}
+        _, got = self._build([("Lake Murray", "Q1", square(-7, 141.4, 20)),
+                              ("Lake Murray", "Q2", square(34, -81.1, 12)),
+                              ("Lake Murray", "", square(-7.3, 141.4, 12))], items)
+        self.assertEqual(set(got), {("Q1", -7), ("Q2", 34)})
+        self.assertEqual(len(got["Q1", -7].extra["rings"]), 2)       # a part close by still joins
+        self.assertAlmostEqual(got["Q1", -7].value, 544, delta=20)
+
+    def test_big_shapes_join_over_a_wider_gap(self):
+        parts = [("Great Rift Valley", "Q1", square(0, 30, 500), "Valley"),
+                 ("Great Rift Valley", "Q1", square(-6, 30, 400), "Valley")]
+        _, got = self._build(parts, {}, "ne_10m_geography_regions_polys")
+        self.assertEqual(len(got), 1)
+
+    def test_shared_qid_stays_at_the_items_position(self):
+        items = {"Q1": ("Trout Lake", 51.1, -93.2, 368, "lake"), "Q3": ("Sambaa K'e", 60.6, -121.2, 500, "lake")}
+        far, own = square(60.5, -121.4, 22), square(51, -93.4, 22)
+        for records in ([far, own], [own, far]):
+            b, got = self._build([("Trout Lake", "Q1", r) for r in records], items)
+            self.assertEqual(set(got), {("Q1", 51), ("Q3", 61)})     # the other one: item inside it
+            self.assertTrue(got["Q3", 61].extra["qid_approx"])
+            self.assertFalse(got["Q1", 51].extra.get("qid_approx"))
+            self.assertEqual(len(b.stats["ne_same_name_apart"]), 1)
+        del items["Q3"]
+        _, got = self._build([("Trout Lake", "Q1", r) for r in (far, own)], items)
+        self.assertEqual(set(got), {("Q1", 51), (None, 61)})
+
+    def test_neighbour_with_a_wrong_qid(self):
+        """Lake Maggiore under the QID of Lake Como, 35 km away; without a known area they join."""
+        como, maggiore = square(46, 9.2, 12), square(45.95, 8.55, 14)
+        for km2, n in ((145, 2), (None, 1)):
+            items = {"Q1": ("Lake Como", 46.05, 9.25, km2, "lake"), "Q2": ("Lake Maggiore", 46, 8.6, 212, "lake")}
+            _, got = self._build([("Lago di Como", "Q1", maggiore), ("Lago di Como", "Q1", como)], items)
+            self.assertEqual({q for q, _ in got}, {"Q1", "Q2"} if n == 2 else {"Q1"})
+            if n == 2:
+                self.assertEqual(got["Q1", 46].extra["rings"], [como])
+                self.assertEqual(got["Q2", 46].ne_names, {})         # not "Lago di Como"
+
+    def test_repeat_of_another_lake_dropped(self):
+        items = {"Q1": ("Lake Bracciano", 42.12, 12.23, 57, "lake"), "Q2": ("Lake Bolsena", 42.6, 11.93, 113, "lake")}
+        bolsena = square(42.55, 11.85, 10.5)
+        _, got = self._build([("Lago di Bracciano", "Q1", bolsena), ("Lago di Bracciano", "Q1", square(42.08, 12.18, 7.5)),
+                              ("Lago di Bolsena", "Q2", square(42.551, 11.851, 10.4))], items)
+        self.assertEqual(sorted(q for q, _ in got), ["Q1", "Q2"])
+
+    def test_fresh_alkaline_lake(self):
+        self.assertTrue(convert.is_fresh(set(), ["lake", "Größter Süßwassersee der Niederlande"]))
+        self.assertTrue(convert.is_fresh({"Q3505788"}, []))
+        self.assertFalse(convert.is_fresh(set(), ["lake in Ethiopia"]))
+        self.assertFalse(convert.is_fresh(set(), ["laguna d'acqua dolce", "brackish water lagoon"]))
+        self.assertFalse(convert.is_fresh({"Q188025"}, ["freshwater lake"]))
+        self.fresh = {"Q1"}
+        _, got = self._build([("IJsselmeer", "Q1", square(52, 5, 40)), ("Lake Van", "Q2", square(38, 43, 50))],
+                             {}, cls="Alkaline Lake")
+        self.assertEqual([got["Q1", 52].key, got["Q2", 38].key], ["lake", "salt_lake"])
+
+    def test_polder_joined_to_the_land(self):
+        def rect(x0, y0, x1, y1):
+            return [(x0, y0), (x0, y1), (x1, y1), (x1, y0), (x0, y0)]
+        def dense(ring, n=20):
+            return [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n)
+                    for a, b in zip(ring, ring[1:]) for k in range(n)] + ring[:1]
+        lake = dense(rect(0, 0, 0.6, 0.3))      # open water in the west, 1 km channels round the rest
+        polder = dense(rect(0.3, 0.01, 0.59, 0.297)[::-1])
+        got = convert.without_polders([lake, polder])
+        self.assertEqual(len(got), 1)
+        self.assertLess(shapes.signed_area(got[0]), 0)
+        self.assertAlmostEqual(geo.ring_area_km2(got[0]), 0.3 * 0.3 * geo.KM_PER_DEG ** 2, delta=30)
+        self.assertFalse(geo.point_in_rings(0.45, 0.15, got))
+        self.assertTrue(geo.point_in_rings(0.15, 0.15, got))
+        for island in (rect(0.3, 0.05, 0.55, 0.25), rect(0.2, 0.002, 0.24, 0.1), rect(0.1, 0.1, 0.5, 0.2)):
+            rings = [lake, dense(island[::-1])]
+            self.assertIs(convert.without_polders(rings), rings)
+
+
 class ShapesTest(unittest.TestCase):
     def _obj(self, key, **extra):
         o = convert.Obj(key, "t")
@@ -624,6 +724,24 @@ class ShapesTest(unittest.TestCase):
         # a side without a counterpart stays, moved next to the rest
         parts = shapes.area_parts([rect(179, 10, 180, 11), rect(-180, 20, -179, 21)])
         self.assertEqual(sorted(min(p[0] for p in r) for _, r in parts), [179, 180])
+
+    def test_antimeridian_halves_drawn_apart(self):
+        """No line along 180° when the halves are cut beside it or at different latitudes."""
+        def rect(x0, y0, x1, y1):
+            return [(x0, y0), (x0, y1), (x1, y1), (x1, y0), (x0, y0)]
+        west = rect(172, 51.35, 179.9922, 52.13)
+        for east in (rect(-179.9873, 50.9, -170, 51.99), rect(-180, 51.33, -170, 52.15), rect(-180, 51.35, -170, 53)):
+            parts = shapes.area_parts([west, east])
+            self.assertEqual(len(parts), 1, east)
+            ring = parts[0][1]
+            for a, b in zip(ring, ring[1:] + ring[:1]):
+                on = abs(a[0] - 180) < 0.03 and abs(b[0] - 180) < 0.03
+                self.assertFalse(on and abs(a[1] - b[1]) > 0.021, (a, b))
+        # sides that hardly face each other are not one shape
+        self.assertEqual(len(shapes.area_parts([west, rect(-180, 52.0, -170, 55)])), 2)
+        # a shore that merely comes close to the meridian stays where it is
+        near = rect(179, 10, 179.99, 10.05)
+        self.assertEqual(shapes._to_seam(near, 180.0), near)
 
     def test_repeats_dropped(self):
         a, b = square(50, 10, 50), square(50.01, 10.01, 48)

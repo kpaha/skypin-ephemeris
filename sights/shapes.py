@@ -32,6 +32,7 @@ DIR = struct.Struct(">IiiiiI")            # object, frame latMin lonMin latMax l
 UNIT_DEG = 1e-5                           # vertices are in UNIT_DEG · 2^unitExp
 
 LINE, OUTER, HOLE = 0, 1, 2
+SEAM_NEAR = 0.03               # °: a cut edge this close to the antimeridian lies on it
 
 # The card's map, dp, without the padding round the object, and the allowed deviation on it.
 CARD_W, CARD_H = 312.0, 152.0
@@ -147,37 +148,65 @@ def unwrap(paths):
     return [r if min(p[0] for p in r) >= cut else [(x + 360.0, y) for x, y in r] for r in paths], True
 
 
+def _to_seam(ring, seam):
+    """Edges that run along the meridian [seam] at the ring's end, up to SEAM_NEAR off it, moved
+    onto it: Natural Earth cuts some hand-drawn regions (the Aleutians) at 179.99°."""
+    west = sum(p[0] for p in ring) < seam * len(ring)
+    end = max(p[0] for p in ring) if west else min(p[0] for p in ring)
+    off = abs(end - seam)
+    if not 0 < off <= SEAM_NEAR:
+        return ring
+    move = set()
+    for p, q in zip(ring, ring[1:] + ring[:1]):
+        if abs(p[0] - end) <= 1e-3 and abs(q[0] - end) <= 1e-3 and abs(p[1] - q[1]) >= 10 * off:
+            move |= {p, q}
+    return [(seam, p[1]) if p in move else p for p in ring]
+
+
 def stitch(rings, seam=180.0, eps=2e-4, match=0.02):
     """Joins rings cut along the meridian [seam]: the edges on it go, the open ends meet their
-    counterparts across (latitudes within [match]°). A ring without a counterpart stays as it is."""
+    counterparts across: at latitudes within [match]°, or, where the two halves were drawn apart
+    (Queen Maud Mountains), when the edges on both sides overlap by half of the shorter one. A
+    ring without a counterpart stays as it is."""
     def on(p):
         return abs(p[0] - seam) < eps
-    out, chains = [], []                        # chain: (points, numbers of the rings it is from)
+    out, chains = [], []      # chain: (points, numbers of the rings, cut before its start, after its end)
     for no, ring in enumerate(rings):
-        r = ring[:-1] if ring[0] == ring[-1] else list(ring)
+        r = _to_seam(ring[:-1] if ring[0] == ring[-1] else list(ring), seam)
         n = len(r)
         cut = [i for i in range(n) if on(r[i]) and on(r[(i + 1) % n])]
         if not cut:
             out.append(ring)
             continue
+        west = sum(p[0] for p in r) < seam * n
+        mine = []
         for i, j in zip(cut, cut[1:] + cut[:1]):
             chain = [r[(i + 1 + m) % n] for m in range((j - i - 1) % n + 1)]
             if not all(on(p) for p in chain):
-                chains.append((chain, {no}))
+                mine.append(chain)
+        for k, chain in enumerate(mine):        # the seam runs from one chain's end to the next's start
+            before, after = (tuple(sorted((a[-1][1], b[0][1]))) for a, b in (
+                (mine[k - 1], chain), (chain, mine[(k + 1) % len(mine)])))
+            chains.append((chain, {no}, (west, *before), (west, *after)))
+
+    def across(a, b):
+        return a[0] != b[0] and min(a[2], b[2]) - max(a[1], b[1]) >= 0.5 * min(a[2] - a[1], b[2] - b[1]) > 0
     alone, joined = set(), []
     while chains:
-        c, src = chains.pop()
+        c, src, start, stop = chains.pop()
         while True:
             end = c[-1][1]
-            k = min(range(len(chains)), key=lambda q: abs(chains[q][0][0][1] - end), default=None)
-            off = abs(chains[k][0][0][1] - end) if k is not None else math.inf
-            if abs(c[0][1] - end) <= min(off, match):
-                joined.append((c, src))
-                break
-            if off > match:
+            ends = [(abs(c[0][1] - end), -1, start)] + \
+                [(abs(d[0][0][1] - end), k, d[2]) for k, d in enumerate(chains)]
+            off, k, _ = min((e for e in ends if e[0] <= match or across(stop, e[2])), default=(0, None, 0))
+            if k is None:
                 alone |= src
                 break
-            d, more = chains.pop(k)
+            if k < 0:
+                # ends that do not meet are joined straight, not by a step along the seam
+                joined.append((c[1:] if off > 0.02 and len(c) > 3 else c, src))
+                break
+            d, more, _, stop = chains.pop(k)
             c, src = c + d[1:], src | more
     # a ring with an end that found nothing: it and everything joined to it go back
     changed = True

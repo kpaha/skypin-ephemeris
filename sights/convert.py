@@ -231,6 +231,7 @@ NE_POLY_LAYERS = {
     "ne_10m_glaciated_areas": {"Glaciated areas": "glacier"},
     "ne_10m_antarctic_ice_shelves_polys": {"Antarctic Ice Shelf": "glacier"},
 }
+LAKE_KEYS = {"lake", "reservoir", "salt_lake"}
 NE_MIN_AREA_KM2 = {"lake": 20, "reservoir": 20, "salt_lake": 50, "glacier": 30,
                    "island": 20, "default": 0}
 # Regional NE lake layers (Europe, North America, Australia) without a Wikidata item: their
@@ -248,6 +249,42 @@ UNNAMED_SITELINKS = 3          # prominence of an unnamed object (not its NE sca
 RETYPE_AS_GLACIER = {"range": "mountain_range", "plateau": "plateau"}
 GLACIER_JOIN_MIN_SHARE = 0.3
 GLACIER_JOIN_MIN_SITELINKS = 8
+# Natural Earth records with one QID or one name in one layer are parts of one feature only when
+# they lie close together: no further apart than JOIN_GAP_KM or, for big shapes (the Great Rift
+# Valley, an ocean), JOIN_GAP_SHARE of the sum of their sizes (square roots of the areas). Closer
+# than that, but further than JOIN_NEAR_KM, they still are two features when
+#  - both have a Wikidata item of their own, or
+#  - the part at the shared item's position has the item's area by itself (JOIN_WHOLE_RATIO):
+#    Natural Earth gives Lake Maggiore the item of Lake Como.
+# Of two features with one QID the one at the item's position keeps it; the other one takes the
+# Wikidata item of its kind that lies inside it and has its area (JOIN_AREA_RATIO), else an item
+# with its name inside it, else it stays without an item.
+JOIN_GAP_KM = 50.0
+JOIN_GAP_SHARE = 0.5
+JOIN_NEAR_KM = 25.0
+JOIN_WHOLE_RATIO = (0.8, 1.25)
+JOIN_AREA_RATIO = (0.5, 2.0)
+_LAKES = {"lake", "reservoir", "salt_flat"}
+JOIN_WD_TYPES = {"lake": _LAKES, "reservoir": _LAKES, "salt_lake": _LAKES, "island": {"island"},
+                 "island_group": {"island_group"}, "glacier": {"glacier"}}
+# "Alkaline Lake" of Natural Earth is "salt_lake" unless Wikidata says the lake is fresh (class or
+# a description in any app language) and says nowhere that it is salt.
+FRESH_CLASSES = {"Q3505788"}
+SALT_CLASSES = {"Q188025", "Q2912558", "Q11349558", "Q55470156", "Q935277", "Q126371293"}
+FRESH_TEXT = re.compile(r"fresh ?water|süß?wasser|suesswasser|пресн|прісн|agua dulce|eau douce|"
+                        r"acqua dolce|água doce|słodkow|tatlı su|air tawar|nước ngọt|тұщы|淡水|담수|"
+                        r"عذب|मीठ", re.I)
+SALT_TEXT = re.compile(r"\bsal(t|in|ad|gad|é)|brackish|alkalin|\bsoda|salz|brack|sol[eé]|сол[её]н|"
+                       r"солон|соляно|содов|słon|\btuz|asin\b|nước mặn|тұзды|咸|鹹|塩|염호|소금|"
+                       r"مالح|खार", re.I)
+# A "hole" of a lake that touches its shore (POLDER_PINCH_KM) and is cut off only by channels
+# narrower than POLDER_CHANNEL_SHARE of the lake's size (square root of its area) along at least
+# POLDER_MIN_THIN of its own shore is land beside the lake, not an island in it: the channels go
+# (Flevoland and the IJsselmeer). Real ring lakes (Manicouagan) and big islands are far from this.
+POLDER_MIN_SHARE = 0.1         # hole / outer ring, areas
+POLDER_PINCH_KM = 0.5
+POLDER_CHANNEL_SHARE = 0.1
+POLDER_MIN_THIN = 0.5
 NE_LINE_LAYERS = ["ne_10m_rivers_lake_centerlines_scale_rank", "ne_10m_rivers_europe",
                   "ne_10m_rivers_north_america", "ne_10m_rivers_australia"]
 RIVER_CLASSES = {"River": "river", "Lake Centerline": "river", "River (Intermittent)": "river",
@@ -781,6 +818,82 @@ def wd_passes(t, it):
     return False
 
 
+def parts_gap_km(a, b, most=300):
+    """Distance between two shapes, vertex to vertex (of at most [most] vertices each, so for big
+    shapes a little too much)."""
+    pa, pb = ([p for r in x for p in r] for x in (a, b))
+    pa, pb = (p[::max(1, -(-len(p) // most))] for p in (pa, pb))
+    return min(geo.haversine_km(p[1], p[0], q[1], q[0]) for p in pa for q in pb)
+
+
+def off_shape_km(coord, rings):
+    """How far a (lat, lon) lies outside a shape, 0 inside."""
+    lat, lon = coord
+    if geo.point_in_rings(lon, lat, rings):
+        return 0.0
+    return min(geo.haversine_km(lat, lon, p[1], p[0]) for r in rings for p in r)
+
+
+def is_fresh(classes, texts):
+    """Wikidata calls a lake fresh and nowhere salt (FRESH_*, SALT_*)."""
+    if classes & SALT_CLASSES or any(SALT_TEXT.search(t) for t in texts):
+        return False
+    return bool(classes & FRESH_CLASSES) or any(FRESH_TEXT.search(t) for t in texts)
+
+
+def without_polders(rings):
+    """Lake rings with every POLDER_* hole joined to the land; the same list if there is none."""
+    for hole in rings:
+        if shapes.signed_area(hole) <= 0:
+            continue
+        for outer in rings:
+            if shapes.signed_area(outer) >= 0 or \
+                    geo.ring_area_km2(hole) < POLDER_MIN_SHARE * geo.ring_area_km2(outer) or \
+                    shapes._inside_share(hole, outer) < 0.5:
+                continue
+            ring = _join_hole(outer, hole)
+            if ring:
+                rest = [r for r in rings if r is not hole and r is not outer]
+                inner = [r for r in rest if shapes.signed_area(r) > 0 and
+                         shapes._inside_share(r, outer) >= 0.5 > shapes._inside_share(r, ring)]
+                return without_polders([ring] + [r for r in rest if all(r is not x for x in inner)])
+    return rings
+
+
+def _join_hole(outer, hole):
+    """The clockwise outer ring that runs along the hole instead of round its channels, or None."""
+    o, h = (r[:-1] if r[0] == r[-1] else list(r) for r in (outer, hole))
+    n = len(h)
+    width = [min(shapes._edge_km(y, x, o)) for x, y in h]
+    limit = POLDER_CHANNEL_SHARE * math.sqrt(geo.ring_area_km2(o) - geo.ring_area_km2(h))
+    i = min(range(n), key=lambda k: width[k])
+    if width[i] > POLDER_PINCH_KM:
+        return None
+    best = (0.0, 0, 0)                          # length of the channel, direction, its other end
+    for way in (1, -1):
+        length, k = 0.0, i
+        while width[(k + way) % n] <= limit and (k + way) % n != i:
+            length += geo.seg_km(*h[k], *h[(k + way) % n])
+            k = (k + way) % n
+        best = max(best, (length, way, k))
+    length, way, j = best
+    if length < POLDER_MIN_THIN * geo.path_length_km(h + h[:1]):
+        return None
+
+    def shore(p):                               # the vertex of the outer ring across the channel
+        return min(range(len(o)), key=lambda k: geo.seg_km(*p, *o[k]))
+
+    def run(r, a, b):
+        return [r[(a + k) % len(r)] for k in range((b - a) % len(r) + 1)]
+    # both rings have the water on their right: keep the shore and the part of the hole's edge
+    # that do not border the channel
+    if way > 0:
+        ring = run(o, shore(h[i]), shore(h[j])) + run(h, j, i)
+    else:
+        ring = run(o, shore(h[j]), shore(h[i])) + run(h, i, j)
+    return ring + ring[:1]
+
+
 def sample_area(o, rings, area_km2, perimeter_km):
     """Contour + interior points of an area; small areas collapse to one point."""
     lons = [p[0] for r in rings for p in r]
@@ -882,7 +995,17 @@ class Builder:
         return bool(o.ne_names) or (o.qid in self.label_qids)
 
     # ---- Natural Earth polygons ----------------------------------------------------------
+    def fresh_lakes(self):
+        """QIDs of the "Alkaline Lake" records that Wikidata calls fresh (is_fresh)."""
+        qids = {rec.get("wikidataid") for layer, m in NE_POLY_LAYERS.items() if "Alkaline Lake" in m
+                for rec, _ in self.layer(layer) if rec.get("featurecla") == "Alkaline Lake"} & set(self.items)
+        lab, desc = load_labels(self.wd_dir, qids)
+        langs = {c for _, chain, _ in APP_LANGS for c in chain}
+        return {q for q in qids if is_fresh(self.items[q].classes, [
+            t for c, t in desc.get(q, {}).items() if c in langs])}
+
     def ne_polygons(self, glacier_points):
+        apart = []                             # see JOIN_*: records with the QID of a far one
         for layer, mapping in NE_POLY_LAYERS.items():
             for rec, g in self.layer(layer):
                 key = mapping.get(rec.get("featurecla"), "?")
@@ -893,8 +1016,16 @@ class Builder:
                     self.ne_dropped[(layer, "class " + rec.get("featurecla", ""))] += 1
                     continue
                 rings = [r for r in g[1] if len(r) >= 3]
+                if key in LAKE_KEYS:
+                    whole, rings = rings, without_polders(rings)
+                    if rings is not whole:
+                        self.stats.setdefault("polders_cut", []).append(rec.get("name"))
                 area = geo.polygon_area_km2(rings)
+                if key == "salt_lake" and rec.get("wikidataid") in self.fresh:
+                    key = "lake"
+                    self.stats_retyped[f"{layer}: {rec.get('featurecla')} -> lake"] += 1
                 o = Obj(key, layer)
+                o.extra["rec"] = rec
                 it = self.attach(o, rec)
                 if key == "glacier" and not o.ne_names.get("name") and o.qid is None:
                     qid = self.glacier_join(rings, glacier_points, area)
@@ -931,54 +1062,133 @@ class Builder:
                     else:
                         self.ne_dropped[(layer, "no name")] += 1
                         continue
-                # parts of one feature: same QID, or same name in the same layer
+                # parts of one feature: same QID, or same name in the same layer, close together
                 nk = (layer, norm_name(o.ne_names.get("name", ""))) if o.ne_names.get("name") else None
-                gk = next((k for k in (o.qid, nk) if k and k in self.by_qid), None)
-                if gk is not None:
-                    first = self.by_qid[gk]
-                    self.merge_parts(gk, rings, area)
+                first = next((f for k in (o.qid, nk) if k for f in self.parts_of[k]
+                              if self.one_feature(f, o, it, rings, area)), None)
+                if first is not None:
+                    self.merge_parts(first, rings, area)
                     if o.qid and not first.qid and o.qid not in self.used_qids:
                         first.qid, first.sitelinks = o.qid, o.sitelinks
                         first.extra["qid_approx"] = o.extra.get("qid_approx", False)
                         first.extra.pop("no_wd", None)
                         self.used_qids.add(o.qid)
-                        self.by_qid[o.qid] = first
+                        self.parts_of[o.qid].append(first)
                     continue
                 if o.qid in self.used_qids:
-                    self.ne_dropped[(layer, "qid used by another object")] += 1
+                    if self.parts_of[o.qid]:
+                        apart.append((o, it, rings, area))
+                    else:
+                        self.ne_dropped[(layer, "qid used by another object")] += 1
                     continue
-                if o.qid:
-                    self.used_qids.add(o.qid)
-                    self.by_qid[o.qid] = o
-                if nk:
-                    self.by_qid[nk] = o
-                set_values(o, it, area_km2=area)
-                o.extra["area"] = area
-                o.extra["rings"] = rings
-                if key == "ocean":
-                    o.flags |= F_POLYGON
-                    o.rings = rings
-                else:
-                    o.extra["perimeter"] = sum(geo.path_length_km(r + r[:1]) for r in rings)
-                if key in ("sea", "bay", "strait"):
-                    o.rings = rings
-                    o.flags |= F_POLYGON
-                if key in UPRIGHT:
-                    o.flags |= F_UPRIGHT
-                self.objects.append(o)
-                self.ne_kept[layer] += 1
+                self.add_area(o, it, rings, area, nk)
+        self.stats["ne_same_name_apart"] = [self.split_off(*a) for a in apart]
 
-    def merge_parts(self, qid, rings, area):
-        o = self.by_qid[qid]
-        if "rings" in o.extra:
-            o.extra["rings"] = o.extra["rings"] + rings
-            o.extra["area"] += area
-            o.extra["perimeter"] = o.extra.get("perimeter", 0) + sum(
-                geo.path_length_km(r + r[:1]) for r in rings)
-            if o.rings is not None:
-                o.rings = o.rings + rings
-            if o.value is not None and o.key not in ("city",):
-                o.value = o.extra["area"]
+    def add_area(self, o, it, rings, area, name_key=None):
+        """A new object with a Natural Earth shape."""
+        if o.qid:
+            self.used_qids.add(o.qid)
+            self.parts_of[o.qid].append(o)
+        if name_key:
+            self.parts_of[name_key].append(o)
+        set_values(o, it, area_km2=area)
+        o.extra["area"] = area
+        o.extra["rings"] = rings
+        if o.key == "ocean":
+            o.flags |= F_POLYGON
+            o.rings = rings
+        else:
+            o.extra["perimeter"] = sum(geo.path_length_km(r + r[:1]) for r in rings)
+        if o.key in ("sea", "bay", "strait"):
+            o.rings = rings
+            o.flags |= F_POLYGON
+        if o.key in UPRIGHT:
+            o.flags |= F_UPRIGHT
+        self.objects.append(o)
+        self.ne_kept[o.src] += 1
+
+    def one_feature(self, first, o, it, rings, area):
+        """JOIN_*: the record [o] (item [it], shape [rings]) is a part of the object [first]."""
+        gap = parts_gap_km(first.extra["rings"], rings)
+        if gap <= JOIN_NEAR_KM:
+            return True
+        if gap > max(JOIN_GAP_KM, JOIN_GAP_SHARE * (math.sqrt(first.extra["area"]) + math.sqrt(area))):
+            return False
+        if o.qid != first.qid:
+            return it is None or self.wd(first.qid) is None
+        want = it.props.get("P2046") if it else None
+        if not want or not it.coord:
+            return True
+        there = min((off_shape_km(it.coord, r), a) for r, a in (
+            (first.extra["rings"], first.extra["area"]), (rings, area)))[1]
+        return not JOIN_WHOLE_RATIO[0] <= there / (want / 1e6) <= JOIN_WHOLE_RATIO[1]
+
+    def split_off(self, o, it, rings, area):
+        """A record whose QID belongs to a feature far away: the one at the item's position keeps
+        the QID, the other one becomes an object of its own. Returns a line for the statistics."""
+        first = self.parts_of[o.qid][0]
+        if it is not None and it.coord and \
+                off_shape_km(it.coord, rings) < off_shape_km(it.coord, first.extra["rings"]):
+            self.objects.remove(first)
+            self.ne_kept[first.src] -= 1
+            self.parts_of[o.qid].remove(first)
+            self.add_area(o, it, rings, area)
+            o, rings, area = first, first.extra["rings"], first.extra["area"]
+        lat, lon = geo.centroid(rings)[::-1]
+        where = f"{o.ne_names.get('name')} ({o.key}, {o.qid}) at {lat:.1f} {lon:.1f}, {area:.0f} km²"
+        n = Obj(o.key, o.src)
+        n.ne_names = o.ne_names
+        new, how = self.item_inside(n.key, rings, area), "position"
+        if new is None:
+            new, how = self.wd(self.name_join(n, rings=rings)), "name"
+        self.attach(n, dict(o.extra["rec"], wikidataid=new.qid if new is not None else ""))
+        if new is None:
+            box = shapes.bbox(rings)
+            twin = next((x for x in self.objects if x.key == n.key and x.extra.get("rings") and
+                         shapes._same_box(box, shapes.bbox(x.extra["rings"]), 0.0)), None)
+            if twin is not None:               # Lake Bolsena, once more under the name Bracciano
+                self.ne_dropped[(o.src, "repeats another shape under a wrong name")] += 1
+                return where + f": dropped, repeats {twin.ne_names.get('name')} {twin.qid}"
+            if n.ne_names.get("name_en", "") in n.ne_names.get("name", ""):
+                n.ne_names = {k: v for k, v in n.ne_names.items() if k != "name_en"}     # "Trout"
+            if o.src.startswith("ne_10m_lakes_") and area < NE_REGIONAL_NO_QID_MIN_KM2:
+                self.ne_dropped[(o.src, f"no Wikidata item, area < {NE_REGIONAL_NO_QID_MIN_KM2} km²")] += 1
+                return where + ": dropped, small and without an item"
+        else:
+            n.extra["qid_approx"] = True
+            if how == "position":
+                n.ne_names = {}                # the record's names are the other feature's
+        self.add_area(n, new, rings, area)
+        return where + (f": {new.qid} by {how}" if new is not None else ": without an item")
+
+    def item_inside(self, key, rings, area):
+        """The unused Wikidata item of the shape's kind that lies in it and has its area."""
+        types, best = JOIN_WD_TYPES.get(key), None
+        if not types:
+            return None
+        box = shapes.bbox(rings)
+        for it in self.items.values():
+            if it.coord is None or it.qid in self.used_qids or not it.props.get("P2046") or \
+                    not box[0] <= it.coord[1] <= box[2] or not box[1] <= it.coord[0] <= box[3] or \
+                    not types & set(it.types) or self.junk(it):
+                continue
+            ratio = area / (it.props["P2046"] / 1e6)
+            if JOIN_AREA_RATIO[0] <= ratio <= JOIN_AREA_RATIO[1] and \
+                    geo.point_in_rings(it.coord[1], it.coord[0], rings):
+                off = (abs(math.log(ratio)), it.qid)
+                if best is None or off < best[0]:
+                    best = (off, it)
+        return best[1] if best else None
+
+    def merge_parts(self, o, rings, area):
+        o.extra["rings"] = o.extra["rings"] + rings
+        o.extra["area"] += area
+        o.extra["perimeter"] = o.extra.get("perimeter", 0) + sum(
+            geo.path_length_km(r + r[:1]) for r in rings)
+        if o.rings is not None:
+            o.rings = o.rings + rings
+        if o.value is not None:
+            o.value = o.extra["area"]
 
     def name_join(self, o, rings=None, point=None):
         """Wikidata item with the same English/"mul" label inside the NE polygon (or within
@@ -1350,7 +1560,7 @@ class Builder:
         self.stats["t_load_wd"] = round(time.time() - t0, 1)
         self.settle_good, self.settle_bad = settlement_good_classes(self.wd_dir)
         self.unesco = {q for q, it in self.items.items() if "unesco" in it.types and it.p757}
-        self.by_qid = {}
+        self.parts_of = collections.defaultdict(list)    # QID or (layer, name) -> objects
         self.country_qids = set()
         self.admin_qids = set()
         # QIDs that have at least one label (checked lazily through labels later; for "named"
@@ -1366,6 +1576,7 @@ class Builder:
         self.stats["t_en_labels"] = round(time.time() - t0, 1)
         glacier_points = [(it.coord[0], it.coord[1], it) for it in self.items.values()
                           if "glacier" in it.types and it.coord and not self.junk(it)]
+        self.fresh = self.fresh_lakes()
         self.admin_polygons()
         self.ne_polygons(glacier_points)
         self.ne_rivers()
