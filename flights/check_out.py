@@ -128,15 +128,15 @@ def main():
 
     # ---- airlines.tsv, sizes, age -----------------------------------------------------------------
     listed = [x[1] for x in airlines]
-    twice = [c for c in common.SOLD_AS if c in files]       # also under the code of their tickets
-    if sorted(listed) != sorted(list(files) + twice):
+    twice = [(i, c) for c, codes in common.SOLD_AS.items() if c in files for i in codes]       # also under the code of their tickets
+    if sorted(listed) != sorted(list(files) + [c for _, c in twice]):
         fail(f"airlines.tsv and the files differ: {sorted(set(listed) ^ set(files))[:20]}")
     order = [(i, -len(files.get(c, ())), c) for i, c, _ in airlines]
     if order != sorted(order) or not all(n for _, _, n in airlines):
         fail("airlines.tsv: order or names")
-    if any((common.SOLD_AS[c], c) not in {(i, x) for i, x, _ in airlines} for c in twice):
+    if set(twice) - {(i, x) for i, x, _ in airlines}:
         fail("airlines.tsv: an airline is missing under its tickets' code")
-    code = {c: i for i, c, _ in reversed(airlines) if common.SOLD_AS.get(c) != i}
+    code = {c: i for i, c, _ in reversed(airlines) if i not in common.SOLD_AS.get(c, ())}
     for c, i in AIRLINES.items():
         if code.get(c) != i:
             fail(f"airlines.tsv: {c} has {code.get(c)}, expected {i}")

@@ -24,8 +24,21 @@ US_REGISTRATION = re.compile(r"N[1-9]\d{0,4}[A-Z]{0,2}")
 
 # ---- distances -------------------------------------------------------------------------------------
 
-# Airlines whose tickets carry another one's IATA code: listed a second time under it.
-SOLD_AS = {"EJU": "U2", "EZS": "U2"}       # easyJet Europe, easyJet Switzerland
+# Airlines that fly under the ticket codes of others: listed a second time under each of these. The app shows
+# the airline that was seen flying the number most often first, so a wrong guess comes last.
+SOLD_AS = {
+    "EJU": ("U2",), "EZS": ("U2",),                                    # easyJet Europe, Switzerland
+    "GAP": ("PR",),                                                    # PAL Express
+    "KLC": ("KL",), "HOP": ("AF",), "CFE": ("BA",), "ANE": ("IB",), "IBS": ("IB",),
+    "NSZ": ("DY",), "SDM": ("SU",),                                    # Norwegian Air Sweden, Rossiya
+    "AKX": ("NH",), "SRQ": ("5J",),                                    # ANA Wings, Cebgo
+    "JZA": ("AC",), "WEN": ("WS",), "QXE": ("AS",), "SLI": ("AM",), "ACN": ("AD",),
+    "SKW": ("AA", "AS", "DL", "UA"), "RPA": ("AA", "DL", "UA"),        # SkyWest, Republic
+    "ENY": ("AA",), "PDT": ("AA",), "JIA": ("AA",), "AWI": ("AA",),
+    "ASH": ("UA",), "GJS": ("UA",), "UCA": ("UA",), "EDV": ("DL",),
+    "TAM": ("LA",), "LPE": ("LA",), "LXP": ("LA",), "LNE": ("LA",), "ARE": ("LA",),      # LATAM
+    "TAI": ("AV",), "LRC": ("AV",),                                    # Avianca
+}
 
 
 def km(lat1, lon1, lat2, lon2):

@@ -318,6 +318,17 @@ class Standing(unittest.TestCase):
 
 
 class Files(unittest.TestCase):
+    def test_sold_as(self):
+        for c, codes in C.SOLD_AS.items():
+            self.assertIsInstance(codes, tuple)
+            self.assertTrue(C.CODE.fullmatch(c) and codes and all(C.IATA.fullmatch(i) for i in codes), c)
+        with tempfile.TemporaryDirectory() as tmp:
+            airlines = {"GAP": AIRLINES["XAA"]._replace(iata="2P", name="PAL Express")}
+            B.write(tmp, airlines, {"GAP": [("2038", ("RPVE", "RPLL"), "-")]}, DAY)
+            with open(os.path.join(tmp, "v1", "airlines.tsv"), encoding="utf-8") as f:
+                rows = [x.rstrip("\n") for x in f if x[0] != "#"]
+            self.assertEqual(rows, ["2P\tGAP\tPAL Express", "PR\tGAP\tPAL Express"])
+
     def out(self, tmp, name, days, routes):
         files = B.build(days, AIRLINES, {"XAA": routes}, A, ZONES, DAY, collections.Counter())
         B.write(os.path.join(tmp, name), AIRLINES, files, DAY)

@@ -11,8 +11,8 @@ further columns are ignored. A reader skips a line it cannot read.
 
 `IATA` `ICAO` `name` — sorted by IATA, then the airline with more numbers first. One IATA code may
 belong to several airlines: then all their files are candidates. An airline whose tickets carry
-another code is listed twice (easyJet Europe under EC and U2). IATA may be empty. Only airlines that
-have a file are listed.
+other codes is listed once more under each of them (easyJet Europe under EC and U2, PAL Express under 2P
+and PR). IATA may be empty. Only airlines that have a file are listed.
 
 ## `<ICAO>.tsv` (three capital letters)
 

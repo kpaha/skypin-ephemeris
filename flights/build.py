@@ -311,7 +311,8 @@ def write(out, airlines, files, until):
         entries = sorted(entries, key=lambda e: common.number_key(e[0]))        # stable: likelihood stays
         numbers[icao] = len({e[0] for e in entries})
         save(os.path.join(folder, icao + ".tsv"), [NOTE] + ["\t".join((n, "-".join(r), t)) for n, r, t in entries])
-    listed = [(airlines[c].iata, c) for c in files] + [(i, c) for c, i in common.SOLD_AS.items() if c in files and airlines[c].iata != i]
+    listed = [(airlines[c].iata, c) for c in files] + [
+        (i, c) for c, codes in common.SOLD_AS.items() if c in files for i in codes if airlines[c].iata != i]
     listed.sort(key=lambda x: (x[0], -numbers[x[1]], x[1]))
     save(os.path.join(folder, "airlines.tsv"),
          [NOTE, f"# Observed until {until}"] + ["\t".join((i, c, airlines[c].name)) for i, c in listed])
